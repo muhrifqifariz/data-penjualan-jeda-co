@@ -1991,10 +1991,10 @@ function setupPenjualanOwnerSheet(ss) {
   sheet = ss.insertSheet(SHEET_PENJUALAN_OWNER);
   sheet.getRange(1, 1, 1, 14).setValues([[
     "Waktu", "Tanggal", "Nama Penjual", "Nama Customer", "Menu", "Kategori",
-    "Harga", "Qty", "Total", "Status Bayar", "ID Transaksi", "Diskon", "Keterangan", "Status Produk"
+    "Harga", "Qty", "Total", "Status Bayar", "ID Transaksi", "Diskon", "Keterangan", "Status Produk", "Tanggal Kirim"
   ]]).setFontWeight("bold").setBackground("#7A1E2B").setFontColor("#FFFFFF");
   sheet.setFrozenRows(1);
-  sheet.autoResizeColumns(1, 14);
+  sheet.autoResizeColumns(1, 15);
   return sheet;
 }
 
@@ -2342,6 +2342,7 @@ function doGet(e) {
   if (action === "getProdukDibuang") return handleGetProdukDibuang(ss);
   if (action === "getOwnerInit") return handleGetOwnerInit(ss);
   if (action === "listTransaksiOwner") return handleListTransaksiOwner(ss);
+  if (action === "getOutstandingOwner") return handleOutstandingOwner(ss);
   if (action === "listProcurementOwner") return handleListProcurementOwner(ss);
   if (action === "listModalAsetOwner") return handleListModalAsetOwner(ss);
   if (action === "getRingkasanUangMasuk") return handleGetRingkasanUangMasuk(ss);
@@ -3853,17 +3854,57 @@ function normStatusOwner(bayar, produk) {
 // row = baris sheet Penjualan Owner (minimal 9 kolom; kolom N opsional)
 function statusOwnerDariRow(row) { return normStatusOwner(row[9], row.length > 13 ? row[13] : ""); }
 function pastikanKolomStatusProduk(sheet) {
-  if (sheet.getMaxColumns() < 14) sheet.insertColumnsAfter(sheet.getMaxColumns(), 14 - sheet.getMaxColumns());
+  if (sheet.getMaxColumns() < 15) sheet.insertColumnsAfter(sheet.getMaxColumns(), 15 - sheet.getMaxColumns());
   if (String(sheet.getRange(1, 14).getValue()) !== "Status Produk") {
     sheet.getRange(1, 14).setValue("Status Produk").setFontWeight("bold").setBackground("#7A1E2B").setFontColor("#FFFFFF");
   }
+  if (String(sheet.getRange(1, 15).getValue()) !== "Tanggal Kirim") {
+    sheet.getRange(1, 15).setValue("Tanggal Kirim").setFontWeight("bold").setBackground("#7A1E2B").setFontColor("#FFFFFF");
+  }
 }
-function lebarOwner(sheet) { return Math.min(14, sheet.getMaxColumns()); }
+function lebarOwner(sheet) { return Math.min(15, sheet.getMaxColumns()); }
+// Kolom B "Tanggal" = tanggal transaksi diinput (otomatis hari itu).
+// Kolom O "Tanggal Kirim" = tanggal produk dikirim/diambil. Kosong (data lama) = sama dgn Tanggal.
+function tglStrOwner(v) { return v instanceof Date ? Utilities.formatDate(v, Session.getScriptTimeZone(), "yyyy-MM-dd") : String(v || "").slice(0, 10); }
+function hariIniOwner() { return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd"); }
+function tglKirimDariRow(row) { return (row.length > 14 && row[14]) ? tglStrOwner(row[14]) : tglStrOwner(row[1]); }
+// App baru mengirim data.tanggalKirim; app lama hanya data.tanggal (= tanggal kirim lama).
+function tanggalOwnerBaru(data) {
+  if (data.tanggalKirim !== undefined) { const t = hariIniOwner(); return { tanggal: t, kirim: data.tanggalKirim || t }; }
+  return { tanggal: data.tanggal, kirim: data.tanggal };
+}
 function ketGratisBersih(ket) { return String(ket || "").replace(/^GRATIS \([^)]*\)( · )?/, ""); }
 function alasanGratisDari(ket) { const m = /^GRATIS \(([^)]*)\)/.exec(String(ket || "")); return m ? m[1] : ""; }
 function ketGratis(alasan, ket) {
   const k = ketGratisBersih(ket).trim();
   return "GRATIS (" + String(alasan || "Lainnya").replace(/[()]/g, "").trim() + ")" + (k ? " · " + k : "");
+}
+// Outstanding Jeda Owner: (1) produk belum diterima (PO / Belum Diterima) per item,
+// (2) transaksi yang belum dibayar. Membaca SEMUA data, tanpa menulis apa pun.
+function handleOutstandingOwner(ss) {
+  const sheet = ss.getSheetByName(SHEET_PENJUALAN_OWNER);
+  const lastRow = findLastDataRow(sheet, 1);
+  const produk = [], bayar = {};
+  if (lastRow > 1) {
+    sheet.getRange(2, 1, lastRow - 1, lebarOwner(sheet)).getValues().forEach(row => {
+      const id = row[10]; if (!id) return;
+      const st = statusOwnerDariRow(row);
+      const tanggal = tglStrOwner(row[1]), kirim = tglKirimDariRow(row);
+      if (st.produk !== "Sudah Diterima" && row[4] !== ONGKIR_MENU_LABEL) {
+        produk.push({ idTransaksi: id, tanggal, tanggalKirim: kirim, customer: row[3], penjual: row[2],
+          menu: row[4], kategori: row[5], qty: Number(row[7]) || 0, statusProduk: st.produk, statusBayar: st.bayar, keterangan: ketGratisBersih(row[12]) });
+      }
+      if (st.bayar === "Belum Dibayar") {
+        const t = bayar[id] || (bayar[id] = { idTransaksi: id, tanggal, tanggalKirim: kirim, customer: row[3], penjual: row[2],
+          statusProduk: st.produk, subtotal: 0, discount: 0, items: [] });
+        t.subtotal += Number(row[8]) || 0; t.discount += Number(row[11]) || 0;
+        if (row[4] !== ONGKIR_MENU_LABEL) t.items.push(row[4] + " ×" + (Number(row[7]) || 0));
+      }
+    });
+  }
+  const belumBayar = Object.values(bayar).map(t => { t.total = Math.max(0, t.subtotal - t.discount); return t; })
+    .sort((a, b) => String(a.tanggal).localeCompare(String(b.tanggal)));
+  return jsonOkData({ hariIni: hariIniOwner(), produk, belumBayar });
 }
 function handleListTransaksiOwner(ss) {
   const sheet = ss.getSheetByName(SHEET_PENJUALAN_OWNER);
@@ -3881,6 +3922,7 @@ function handleListTransaksiOwner(ss) {
           waktu: row[0],
           tanggal: row[1] instanceof Date
             ? Utilities.formatDate(row[1], Session.getScriptTimeZone(), "yyyy-MM-dd") : row[1],
+          tanggalKirim: tglKirimDariRow(row),
           penjual: row[2], customer: row[3], subtotal: 0, discount: 0,
           keterangan: row[12] || "", jumlahItem: 0
         };
@@ -3962,6 +4004,7 @@ function doPost(e) {
         const sheet = ss.getSheetByName(SHEET_PENJUALAN_OWNER);
         const now = new Date();
         const transaksiId = Utilities.getUuid();
+        const tg = tanggalOwnerBaru(data);
         const st = normStatusOwner(data.statusBayar, data.statusProduk);
         const gratis = st.bayar === STATUS_GRATIS;
         const diskonTambahan = gratis ? 0 : (data.discount || 0);
@@ -3969,21 +4012,21 @@ function doPost(e) {
         const itemsWithDiskon = distribusiDiskonProporsional(data.items, diskonTambahan);
         if (gratis) itemsWithDiskon.forEach(it => { it.diskonFinal = it.qty * it.harga; }); // diskon 100%
         const rows = itemsWithDiskon.map(item => [
-          now, data.tanggal, data.penjual, data.customer || "",
+          now, tg.tanggal, data.penjual, data.customer || "",
           item.menu, item.kategori, item.harga, item.qty, item.qty * item.harga,
-          st.bayar, transaksiId, item.diskonFinal, keterangan, st.produk
+          st.bayar, transaksiId, item.diskonFinal, keterangan, st.produk, tg.kirim
         ]);
         const ongkir = gratis ? 0 : (data.ongkir || 0);
         if (ongkir > 0) {
           rows.push([
-            now, data.tanggal, data.penjual, data.customer || "",
+            now, tg.tanggal, data.penjual, data.customer || "",
             ONGKIR_MENU_LABEL, "Lainnya", ongkir, 1, ongkir,
-            st.bayar, transaksiId, 0, keterangan, st.produk
+            st.bayar, transaksiId, 0, keterangan, st.produk, tg.kirim
           ]);
         }
         pastikanKolomStatusProduk(sheet);
         const appendRow = findLastDataRow(sheet, 1) + 1;
-        sheet.getRange(appendRow, 1, rows.length, 14).setValues(rows);
+        sheet.getRange(appendRow, 1, rows.length, 15).setValues(rows);
         const subtotal = rows.reduce((sum, r) => sum + r[8], 0);
         const totalDiskon = rows.reduce((sum, r) => sum + (r[11] || 0), 0);
         const grandTotal = Math.max(0, subtotal - totalDiskon);
@@ -4009,8 +4052,17 @@ function doPost(e) {
         const sheet = ss.getSheetByName(SHEET_PENJUALAN_OWNER);
         const transaksiId = data.transaksiId;
 
-        // Hapus baris lama utk transaksi ini (dari bawah ke atas)
+        // Tanggal input asli dipertahankan; app baru hanya mengubah Tanggal Kirim
         const lastRow = findLastDataRow(sheet, 1);
+        let tg = tanggalOwnerBaru(data);
+        if (lastRow > 1) {
+          const lama = sheet.getRange(2, 1, lastRow - 1, lebarOwner(sheet)).getValues().find(r => r[10] === transaksiId);
+          if (lama) {
+            if (data.tanggalKirim !== undefined) tg = { tanggal: tglStrOwner(lama[1]) || tg.tanggal, kirim: data.tanggalKirim || tglKirimDariRow(lama) };
+            else tg = { tanggal: data.tanggal, kirim: (lama.length > 14 && lama[14]) ? tglStrOwner(lama[14]) : data.tanggal };
+          }
+        }
+        // Hapus baris lama utk transaksi ini (dari bawah ke atas)
         if (lastRow > 1) {
           const ids = sheet.getRange(2, 11, lastRow - 1, 1).getValues();
           for (let i = ids.length - 1; i >= 0; i--) {
@@ -4026,21 +4078,21 @@ function doPost(e) {
         const itemsWithDiskon = distribusiDiskonProporsional(data.items, diskonTambahan);
         if (gratis) itemsWithDiskon.forEach(it => { it.diskonFinal = it.qty * it.harga; }); // diskon 100%
         const rows = itemsWithDiskon.map(item => [
-          now, data.tanggal, data.penjual, data.customer || "",
+          now, tg.tanggal, data.penjual, data.customer || "",
           item.menu, item.kategori, item.harga, item.qty, item.qty * item.harga,
-          st.bayar, transaksiId, item.diskonFinal, keterangan, st.produk
+          st.bayar, transaksiId, item.diskonFinal, keterangan, st.produk, tg.kirim
         ]);
         const ongkir = gratis ? 0 : (data.ongkir || 0);
         if (ongkir > 0) {
           rows.push([
-            now, data.tanggal, data.penjual, data.customer || "",
+            now, tg.tanggal, data.penjual, data.customer || "",
             ONGKIR_MENU_LABEL, "Lainnya", ongkir, 1, ongkir,
-            st.bayar, transaksiId, 0, keterangan, st.produk
+            st.bayar, transaksiId, 0, keterangan, st.produk, tg.kirim
           ]);
         }
         pastikanKolomStatusProduk(sheet);
         const appendRow = findLastDataRow(sheet, 1) + 1;
-        sheet.getRange(appendRow, 1, rows.length, 14).setValues(rows);
+        sheet.getRange(appendRow, 1, rows.length, 15).setValues(rows);
         const subtotal = rows.reduce((sum, r) => sum + r[8], 0);
         const totalDiskon = rows.reduce((sum, r) => sum + (r[11] || 0), 0);
         const grandTotal = Math.max(0, subtotal - totalDiskon);
@@ -4068,6 +4120,7 @@ function doPost(e) {
             info = {
               tanggal: row[1] instanceof Date
                 ? Utilities.formatDate(row[1], Session.getScriptTimeZone(), "yyyy-MM-dd") : row[1],
+              tanggalKirim: tglKirimDariRow(row),
               penjual: row[2], customer: row[3], statusBayar: st.bayar, statusProduk: st.produk,
               keterangan: row[12] || ""
             };
