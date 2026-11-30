@@ -45,6 +45,7 @@ const SHEET_RIWAYAT = "Riwayat";
 // ---- Khusus Jeda Owner ----
 const SHEET_MENU_OWNER       = "Menu Owner";
 const SHEET_PENJUALAN_OWNER  = "Penjualan Owner";
+const SHEET_PENJUALAN_OWNER_TERHAPUS = "Penjualan Owner Terhapus";
 const SHEET_PROCUREMENT      = "Procurement";
 const SHEET_JENIS_PRODUCT    = "Jenis Product";
 const SHEET_KATEGORI_PRODUCT = "Kategori Product";
@@ -4099,6 +4100,41 @@ function doPost(e) {
         rebuildLogGabungan(ss);
         invalidateRingkasanCache();
         return jsonOkData({ transaksiId, subtotal, discount: totalDiskon, ongkir, grandTotal });
+      } finally {
+        lock.releaseLock();
+      }
+    }
+
+    // Hapus 1 transaksi Jeda Owner (semua baris ber-ID sama).
+    // Baris disalin dulu ke sheet "Penjualan Owner Terhapus" supaya bisa dikembalikan.
+    if (data.action === "hapusTransaksiOwner") {
+      const lock = LockService.getScriptLock();
+      lock.waitLock(15000);
+      try {
+        const transaksiId = String(data.transaksiId || "");
+        if (!transaksiId) return jsonError("ID transaksi kosong.");
+        const sheet = ss.getSheetByName(SHEET_PENJUALAN_OWNER);
+        const lastRow = findLastDataRow(sheet, 1);
+        if (lastRow < 2) return jsonError("Transaksi tidak ditemukan.");
+        const lebar = lebarOwner(sheet);
+        const values = sheet.getRange(2, 1, lastRow - 1, lebar).getValues();
+        const idx = [];
+        values.forEach((r, i) => { if (r[10] === transaksiId) idx.push(i); });
+        if (!idx.length) return jsonError("Transaksi tidak ditemukan (mungkin sudah dihapus).");
+        let bak = ss.getSheetByName(SHEET_PENJUALAN_OWNER_TERHAPUS);
+        if (!bak) {
+          bak = ss.insertSheet(SHEET_PENJUALAN_OWNER_TERHAPUS);
+          const header = sheet.getRange(1, 1, 1, lebar).getValues()[0].concat(["Waktu Hapus"]);
+          bak.getRange(1, 1, 1, header.length).setValues([header]).setFontWeight("bold").setBackground("#7A1E2B").setFontColor("#FFFFFF");
+          bak.setFrozenRows(1);
+        }
+        const now = new Date();
+        const salinan = idx.map(i => { const r = values[i].slice(); while (r.length < lebar) r.push(""); return r.concat([now]); });
+        bak.getRange(findLastDataRow(bak, 1) + 1, 1, salinan.length, lebar + 1).setValues(salinan);
+        idx.sort((a, b) => b - a).forEach(i => sheet.deleteRow(i + 2));
+        rebuildLogGabungan(ss);
+        invalidateRingkasanCache();
+        return jsonOkData({ transaksiId, barisDihapus: idx.length });
       } finally {
         lock.releaseLock();
       }
