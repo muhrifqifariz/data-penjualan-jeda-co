@@ -7566,7 +7566,9 @@ function handleLunasiDp(ss, data) {
 const SHEET_CEK_SETORAN = "Cek Setoran";
 const CEK_SETORAN_KOLOM = ["ID", "Waktu Input", "Tanggal", "Nama Rider", "Setoran Seharusnya", "Uang Diterima",
   "Selisih", "Tindakan", "Status", "Tanggal Lunas", "Catatan", "ID Penyesuaian Gaji"];
-const TINDAKAN_CEK = ["Sesuai", "Lebih", "Dibayar Besok", "Potong Gaji"];
+const TINDAKAN_CEK = ["Sesuai", "Lebih", "Dibayar Besok", "Potong Gaji", "Dikembalikan Besok", "Tambah Gaji"];
+const TINDAKAN_KURANG = ["Dibayar Besok", "Potong Gaji"], TINDAKAN_LEBIH = ["Dikembalikan Besok", "Tambah Gaji"];
+const TINDAKAN_GAJI = ["Potong Gaji", "Tambah Gaji"], TINDAKAN_BESOK = ["Dibayar Besok", "Dikembalikan Besok"];
 
 function pastikanSheetCekSetoran(ss) {
   let sh = ss.getSheetByName(SHEET_CEK_SETORAN);
@@ -7595,12 +7597,13 @@ function bulanGajiUntukTanggal(tanggal, skema) {
   if (skema === "2" && d >= 25) { const n = new Date(y, m, 1); return Utilities.formatDate(n, Session.getScriptTimeZone(), "yyyy-MM"); }
   return tanggal.slice(0, 7);
 }
-function upsertPotonganCekSetoran(ss, rider, tanggal, jumlah, catatan) {
+// selisih < 0 (kurang setor) -> Potongan; selisih > 0 (lebih setor) -> Tambahan
+function upsertPotonganCekSetoran(ss, rider, tanggal, selisih, catatan) {
   const sh = ss.getSheetByName(SHEET_PENYESUAIAN_GAJI) || setupPenyesuaianGajiSheet(ss);
   const id = "ceksetoran:" + rider + "|" + tanggal;
   const skema = skemaGajiRider(ss, rider);
-  const ket = "Kurang setor " + tanggal + (catatan ? " (" + catatan + ")" : "");
-  const baris = [id, rider, skema, bulanGajiUntukTanggal(tanggal, skema), "Uang", "Potongan", ket, jumlah];
+  const ket = (selisih < 0 ? "Kurang setor " : "Lebih setor ") + tanggal + (catatan ? " (" + catatan + ")" : "");
+  const baris = [id, rider, skema, bulanGajiUntukTanggal(tanggal, skema), "Uang", selisih < 0 ? "Potongan" : "Tambahan", ket, Math.abs(selisih)];
   const last = findLastDataRow(sh, 1);
   const ids = last > 1 ? sh.getRange(2, 1, last - 1, 1).getValues() : [];
   let row = -1;
@@ -7643,7 +7646,7 @@ function handleGetCekSetoran(ss, params) {
   // rider yg sudah dicek tapi setorannya sudah tidak ada (submission dihapus)
   Object.keys(cekHari).forEach(r => { if (!setoran[r]) rows.push({ rider: r, total: 0, komisi: 0, qris: 0, esBatu: 0, setoranCash: 0, hilang: true, cek: cekHari[r] }); });
   rows.sort((a, b) => String(a.rider).localeCompare(String(b.rider)));
-  const belumLunas = cek.filter(c => c.tindakan === "Dibayar Besok" && c.status !== "Lunas")
+  const belumLunas = cek.filter(c => TINDAKAN_BESOK.indexOf(c.tindakan) >= 0 && c.status !== "Lunas")
     .sort((a, b) => a.tanggal.localeCompare(b.tanggal));
   const riwayat = cek.filter(c => c.selisih !== 0).sort((a, b) => b.tanggal.localeCompare(a.tanggal)).slice(0, 60);
   return jsonOkData({ tanggal, rows, belumLunas, riwayat });
@@ -7660,16 +7663,19 @@ function handleSimpanCekSetoran(ss, data) {
     const s = setoranHarian(ss, tanggal)[rider];
     if (!s) return jsonError("Setoran " + rider + " tanggal " + tanggal + " belum ada. Rider harus submit dulu di Jeda Rider.");
     const seharusnya = s.setoranCash, selisih = diterima - seharusnya;
-    let tindakan = selisih === 0 ? "Sesuai" : selisih > 0 ? "Lebih" : String(data.tindakan || "");
-    if (selisih < 0 && ["Dibayar Besok", "Potong Gaji"].indexOf(tindakan) < 0) return jsonError("Uang kurang: pilih Dibayar Besok atau Potong Gaji");
+    let tindakan = selisih === 0 ? "Sesuai" : String(data.tindakan || "");
+    if (selisih < 0 && TINDAKAN_KURANG.indexOf(tindakan) < 0) return jsonError("Uang kurang: pilih Dibayar Besok atau Potong Gaji");
+    // app lama tidak mengirim pilihan utk uang lebih -> dicatat "Lebih" saja
+    if (selisih > 0 && TINDAKAN_LEBIH.indexOf(tindakan) < 0) tindakan = data.tindakan ? "" : "Lebih";
+    if (!tindakan) return jsonError("Uang lebih: pilih Dikembalikan Besok atau Tambah Gaji");
     const sh = pastikanSheetCekSetoran(ss);
     const id = rider + "|" + tanggal;
     const lama = bacaCekSetoran(ss).find(c => c.id === id);
     const catatan = String(data.catatan || "").trim();
     let idPeny = "";
-    if (tindakan === "Potong Gaji") idPeny = upsertPotonganCekSetoran(ss, rider, tanggal, -selisih, catatan);
-    else if (lama && lama.tindakan === "Potong Gaji") hapusPotonganCekSetoran(ss, rider, tanggal);
-    const status = tindakan === "Dibayar Besok" ? "Belum Lunas" : "Selesai";
+    if (TINDAKAN_GAJI.indexOf(tindakan) >= 0) idPeny = upsertPotonganCekSetoran(ss, rider, tanggal, selisih, catatan);
+    else if (lama && TINDAKAN_GAJI.indexOf(lama.tindakan) >= 0) hapusPotonganCekSetoran(ss, rider, tanggal);
+    const status = TINDAKAN_BESOK.indexOf(tindakan) >= 0 ? "Belum Lunas" : "Selesai";
     const row = lama ? lama.baris : findLastDataRow(sh, 1) + 1;
     sh.getRange(row, 3).setNumberFormat("@"); sh.getRange(row, 10).setNumberFormat("@");
     sh.getRange(row, 1, 1, CEK_SETORAN_KOLOM.length).setValues([[id, new Date(), tanggal, rider, seharusnya, diterima,
@@ -7689,16 +7695,17 @@ function handleSelesaikanCekSetoran(ss, data) {
     const sh = ss.getSheetByName(SHEET_CEK_SETORAN);
     const c = bacaCekSetoran(ss).find(x => x.id === data.id);
     if (!sh || !c) return jsonError("Data tidak ditemukan");
-    if (c.tindakan !== "Dibayar Besok" || c.status === "Lunas") return jsonError("Data ini sudah selesai");
+    if (TINDAKAN_BESOK.indexOf(c.tindakan) < 0 || c.status === "Lunas") return jsonError("Data ini sudah selesai");
     const tz = Session.getScriptTimeZone(), hariIni = Utilities.formatDate(new Date(), tz, "yyyy-MM-dd");
+    const kurang = c.selisih < 0, keGaji = kurang ? "Potong Gaji" : "Tambah Gaji";
     if (data.jadi === "Lunas") {
       sh.getRange(c.baris, 9, 1, 2).setValues([["Lunas", hariIni]]);
-      catatRiwayat(ss, "selesaikanCekSetoran", "Jeda Admin", c.rider, c.tanggal, "", "kurang setor dibayar", 0, -c.selisih);
-    } else if (data.jadi === "Potong Gaji") {
-      const idPeny = upsertPotonganCekSetoran(ss, c.rider, c.tanggal, -c.selisih, c.catatan);
-      sh.getRange(c.baris, 8, 1, 3).setValues([["Potong Gaji", "Selesai", ""]]);
+      catatRiwayat(ss, "selesaikanCekSetoran", "Jeda Admin", c.rider, c.tanggal, "", kurang ? "kurang setor dibayar" : "lebih setor dikembalikan", 0, Math.abs(c.selisih));
+    } else if (data.jadi === keGaji || data.jadi === "Gaji") {
+      const idPeny = upsertPotonganCekSetoran(ss, c.rider, c.tanggal, c.selisih, c.catatan);
+      sh.getRange(c.baris, 8, 1, 3).setValues([[keGaji, "Selesai", ""]]);
       sh.getRange(c.baris, 12).setValue(idPeny);
-      catatRiwayat(ss, "selesaikanCekSetoran", "Jeda Admin", c.rider, c.tanggal, "", "kurang setor dipotong gaji", 0, -c.selisih);
+      catatRiwayat(ss, "selesaikanCekSetoran", "Jeda Admin", c.rider, c.tanggal, "", kurang ? "kurang setor dipotong gaji" : "lebih setor jadi tambahan gaji", 0, Math.abs(c.selisih));
     } else return jsonError("Pilihan tidak valid");
     return jsonOk();
   } finally {
