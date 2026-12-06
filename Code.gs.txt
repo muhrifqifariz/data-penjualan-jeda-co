@@ -2340,6 +2340,7 @@ function doGet(e) {
   if (action === "getPersediaan") return handleGetPersediaan(ss, e.parameter);
   if (action === "getTargetMingguan") return handleGetTargetMingguan(ss, e.parameter);
   if (action === "getDpTerbuka") return handleGetDpTerbuka(ss);
+  if (action === "getHutangTerbuka") return handleGetHutangTerbuka(ss);
   if (action === "getProdukDibuang") return handleGetProdukDibuang(ss);
   if (action === "getCekSetoran") return handleGetCekSetoran(ss, e.parameter);
   if (action === "getOwnerInit") return handleGetOwnerInit(ss);
@@ -4250,8 +4251,9 @@ function doPost(e) {
           item.kategoriProduct, item.totalHarga || 0, item.quantity || 0,
           item.satuanPurchase || "", item.konversi || 1, item.satuanStock || "",
           item.subKategori || "", Utilities.getUuid(),
-          item.statusBayar === "DP" ? STATUS_DP_TERBUKA : "Lunas",
-          item.statusBayar === "DP" ? "DP " + rptFmtRp(item.totalHarga) + " (" + data.tanggalPembelian + ")" : ""
+          item.statusBayar === "DP" ? STATUS_DP_TERBUKA : item.statusBayar === "Hutang" ? STATUS_HUTANG_TERBUKA : "Lunas",
+          item.statusBayar === "DP" ? "DP " + rptFmtRp(item.totalHarga) + " (" + data.tanggalPembelian + ")"
+            : item.statusBayar === "Hutang" ? ("Hutang " + String(item.sumberHutang || data.sumberHutang || "").trim()).trim() + " (" + data.tanggalPembelian + ")" : ""
         ]);
         const appendRow = lastRowProcurement(sheet) + 1;
         sheet.getRange(appendRow, 1, rows.length, 14).setValues(rows);
@@ -5297,6 +5299,7 @@ function doPost(e) {
     if (data.action === "gantiRiderGerobak") return rptGantiRiderGerobak(ss, data);
     if (data.action === "kosongkanGerobak") return rptKosongkanGerobak(ss, data);
     if (data.action === "lunasiDp") return handleLunasiDp(ss, data);
+    if (data.action === "lunasiHutang") return handleLunasiHutang(ss, data);
 
     if (data.action === "verifyPin") {
       const ok = checkPin(ss, data.pin);
@@ -5540,6 +5543,17 @@ const SHEET_PRODUK_DIBUANG    = "Produk Dibuang";
 const PRODUK_DIBUANG_KOLOM    = ["ID", "Waktu Input", "Tanggal", "Menu", "Kategori", "Sub Kategori", "Satuan", "Qty", "Alasan", "Catatan", "Sumber"];
 const ALASAN_DIBUANG          = ["Kedaluwarsa", "Rusak / Tumpah", "Gagal Produksi", "Lainnya"];
 const STATUS_DP_TERBUKA       = "DP - belum lunas";
+// Hutang (mis. SPayLater): barang sudah diterima & jadi biaya/persediaan di
+// tanggal beli, tapi uang belum keluar. Status apa pun yg diawali "Hutang"
+// dianggap hutang terbuka. Setelah dibayar: status "Lunas" + kolom O
+// "Tanggal Bayar Hutang" = tanggal bayar (kas keluar di tanggal itu).
+const STATUS_HUTANG_TERBUKA   = "Hutang - belum lunas";
+const JUDUL_KOLOM_TGL_BAYAR_HUTANG = "Tanggal Bayar Hutang";
+function isHutangTerbuka(status) { return /^hutang/i.test(String(status || "").trim()); }
+function pastikanKolomTglBayarHutang(sh) {
+  const sel = sh.getRange(1, 15);
+  if (String(sel.getValue() || "").trim() !== JUDUL_KOLOM_TGL_BAYAR_HUTANG) sel.setValue(JUDUL_KOLOM_TGL_BAYAR_HUTANG);
+}
 
 // Baris laporan yg boleh jadi tujuan Mapping Akun.
 const RPT_BARIS_MAPPING = [
@@ -6358,7 +6372,7 @@ function rptBangunModel(ss, tahun, detail) {
   const logGab = lgLast > 1 ? lgSheet.getRange(2, 1, lgLast - 1, 19).getValues().filter(r => r[0]) : [];
   const procSheet = ss.getSheetByName(SHEET_PROCUREMENT);
   const procLast = lastRowProcurement(procSheet);
-  const proc = procLast > 1 ? procSheet.getRange(2, 1, procLast - 1, 14).getValues().filter(r => r[2] || r[5]) : [];
+  const proc = procLast > 1 ? procSheet.getRange(2, 1, procLast - 1, 15).getValues().filter(r => r[2] || r[5]) : [];
   // Aset tetap = sheet Aset Tetap + pembelian Aset/Capex di Procurement yg
   // belum tercatat di sana (umur bawaan 36 bln) -> neraca selalu seimbang.
   const asetTetap = asetSheetRows.slice();
@@ -6404,7 +6418,7 @@ function rptBangunModel(ss, tahun, detail) {
     B[b] = {
       opexShared: {}, opexContra: {}, penyusutanContra: 0, pemakaianPersediaan: 0,
       pembelianPersediaan: 0, pembelianAset: 0, prive: 0, nonOp: 0, penjualanAset: 0, modalMasuk: 0,
-      danaInvestor: 0, kasMasukPenjualan: 0, kasKeluarOperasi: 0, belumDipetakan: [], uangMukaKeluar: 0,
+      danaInvestor: 0, kasMasukPenjualan: 0, kasKeluarOperasi: 0, belumDipetakan: [], uangMukaKeluar: 0, hutangMasuk: 0, hutangBayar: 0,
       biayaQrisOwner: 0, selisihBahan: {}, hargaJenis: {}, hppJenis: {}, hariJualan: {}
     };
   });
@@ -6756,6 +6770,19 @@ function rptBangunModel(ss, tahun, detail) {
     const total = Number(r[5]) || 0;
     const baris = petakan(kat, jenis, sub, nama);
     const rowDet = { tanggal: tgl, sumber: "Procurement", item: nama, ket: [kat, jenis, sub].filter(Boolean).join(" / "), qty: Number(r[6]) || 0, harga: 0, total, karyawan: "" };
+    // Hutang: pembelian tetap diakui di tanggal beli (biaya/persediaan/aset),
+    // tapi kasnya baru keluar di tanggal bayar (kolom O). Selisihnya = Hutang
+    // supplier di neraca; di Arus Kas Operasi muncul sbg "Hutang supplier
+    // bertambah / dibayar" sehingga saldo kas tetap benar.
+    const hutangTerbuka = isHutangTerbuka(r[12]), tglBayarHutang = normTglStr(r[14]);
+    if (hutangTerbuka || (tglBayarHutang && /^\d{4}-\d{2}-\d{2}$/.test(tglBayarHutang))) {
+      B[b].hutangMasuk += total;
+      catatDetail("Hutang Supplier", b, Object.assign({}, rowDet, { ket: rowDet.ket + (hutangTerbuka ? " · hutang belum dibayar" : " · hutang, dibayar " + tglBayarHutang) }));
+      if (!hutangTerbuka) {
+        const bb = rptBulanDari(tglBayarHutang);
+        if (B[bb]) { B[bb].hutangBayar += total; catatDetail("Hutang Supplier", bb, Object.assign({}, rowDet, { ket: rowDet.ket + " · pembayaran hutang " + tglBayarHutang, total: -total })); }
+      }
+    }
     if (String(r[12]) === STATUS_DP_TERBUKA) {
       // DP belum lunas: uang sudah keluar, tapi belum jadi biaya/persediaan/aset.
       B[b].uangMukaKeluar += total;
@@ -6955,7 +6982,7 @@ function rptBangunModel(ss, tahun, detail) {
   const stok = rptSimulasiPersediaan({ gerak, opname, peng, idx, semuaBulan, hariIni, petakan, satuanJenis, bulanMulai: bulanMulaiJual, metodeOpname,
     metodePerTanggal, metodePerTanggalId, tglMulai: tglJualPertama || (bulanMulaiJual + "-01"),
     tanggalPotong: det && det.persediaanTanggal ? det.persediaanTanggal : hariIni });
-  let kas = saldoAwal, persediaan = 0, modalKum = saldoAwal, labaKum = 0, priveKum = 0, danaInvKum = 0, uangMuka = 0;
+  let kas = saldoAwal, persediaan = 0, modalKum = saldoAwal, labaKum = 0, priveKum = 0, danaInvKum = 0, uangMuka = 0, hutangKum = 0;
   const lrBulan = {}, kasBulan = {}, neraca = {};
   semuaBulan.forEach(b => {
     const fs = faktaBulan[b] || [];
@@ -6975,12 +7002,15 @@ function rptBangunModel(ss, tahun, detail) {
     lrBulan[b] = { selisihOpname, penyKecuali, nonOp: B[b].nonOp, pendapatanLain: B[b].penjualanAset, buangQty: B[b].buangQty || 0 };
     // kas
     const kasAwal = kas;
-    const operasi = B[b].kasMasukPenjualan - B[b].kasKeluarOperasi;
+    const hutangNaik = B[b].hutangMasuk - B[b].hutangBayar;
+    hutangKum += hutangNaik;
+    const operasi = B[b].kasMasukPenjualan - B[b].kasKeluarOperasi + hutangNaik;
     const investasi = B[b].penjualanAset - B[b].pembelianAset - B[b].uangMukaKeluar;
     const pendanaan = B[b].modalMasuk + B[b].danaInvestor - bh - B[b].prive;
     kas = kasAwal + operasi + investasi + pendanaan;
     kasBulan[b] = {
-      saldoAwal: kasAwal, masukPenjualan: B[b].kasMasukPenjualan, keluarOperasi: B[b].kasKeluarOperasi, operasi,
+      saldoAwal: kasAwal, masukPenjualan: B[b].kasMasukPenjualan, keluarOperasi: B[b].kasKeluarOperasi,
+      hutangMasuk: B[b].hutangMasuk, hutangBayar: B[b].hutangBayar, operasi,
       beliAset: B[b].pembelianAset, jualAset: B[b].penjualanAset, uangMuka: B[b].uangMukaKeluar, investasi,
       modalMasuk: B[b].modalMasuk, danaInvestor: B[b].danaInvestor, bagiHasil: bh, prive: B[b].prive, pendanaan, saldoAkhir: kas
     };
@@ -6998,7 +7028,7 @@ function rptBangunModel(ss, tahun, detail) {
     const asetTetapNilai = (akumulasiAset[b] || { harga: 0, akum: 0 });
     neraca[b] = {
       kas, piutang, persediaan, persediaanLabel, uangMuka, asetTetapHarga: asetTetapNilai.harga, akumPenyusutan: asetTetapNilai.akum,
-      hutangSupplier: 0, gajiTerutang: 0, danaSyirkah: danaInvKum, modalDisetor: modalKum, labaKum, priveKum
+      hutangSupplier: hutangKum, gajiTerutang: 0, danaSyirkah: danaInvKum, modalDisetor: modalKum, labaKum, priveKum
     };
   });
   // Laba ditahan (sebelum tahun terpilih) vs laba tahun berjalan
@@ -7169,7 +7199,8 @@ function handleGetReport(ss, params) {
       "Biaya listrik & komponen lain yg sudah masuk HPP lewat Bahan Turunan dikurangkan dari baris OPEX-nya (tidak dihitung dua kali).",
       "OPEX bersama dibagi ke karyawan sesuai basis alokasi (" + m.basis + "). Gaji rider = biaya langsung; gaji produksi (mis. Mbak Aca di luar bulan jualan) dibagi ke semua karyawan termasuk Penjualan Owner.",
       "Kas: saldo total (tidak per akun). Penjualan Owner dianggap diterima di tanggal transaksi bila Sudah Dibayar; selain itu piutang.",
-      "Uang di rider belum disetor & hutang supplier dianggap 0 (setoran harian, Procurement tidak mencatat hutang).",
+      "Uang di rider belum disetor dianggap 0 (setoran harian).",
+      "Hutang (mis. SPayLater, Status Bayar diawali \"Hutang\"): barang diakui sbg biaya/persediaan/aset di tanggal beli, kas keluar di tanggal bayar (kolom O Procurement). Saldo yg belum dibayar = Hutang supplier di neraca.",
       "Persediaan = pembelian - pemakaian menurut resep, dikoreksi Stock Opname (selisih fisik vs sistem x harga rata-rata bulan opname -> baris Selisih Persediaan di HPP). Bahan di daftar OPNAME_KECUALI (mis. Es Batu) dianggap langsung habis pakai: sisa pembelian bulan itu dibebankan ke HPP.",
       "DP pembelian yg belum lunas = Uang Muka Pembelian (aset lancar), bukan biaya. Setelah dilunasi, baris DP digabung jadi 1 baris di tanggal pelunasan, sehingga di Arus Kas uang DP tercatat keluar di tanggal pelunasan.",
       "Unit gerobak: penjualan rider di tanggal X dicatat ke gerobak yg ia pegang di tanggal X (sheet Penugasan Gerobak). Aset Tetap = sheet Aset Tetap + pembelian Aset/Capex yg belum dicatat di sana."
@@ -7551,6 +7582,44 @@ function handleLunasiDp(ss, data) {
     rptLog(ss, SHEET_PROCUREMENT, "Pelunasan DP", id, { tanggal: tglDp, total: dp }, { tanggal: tgl, total: dp + nominal }, ket);
     invalidateProcurementCache();
     return jsonOkData({ total: dp + nominal, keterangan: ket });
+  } finally { lock.releaseLock(); }
+}
+
+function handleGetHutangTerbuka(ss) {
+  const sh = ss.getSheetByName(SHEET_PROCUREMENT), last = lastRowProcurement(sh);
+  const rows = last > 1 ? sh.getRange(2, 1, last - 1, 14).getValues() : [];
+  const hutang = rows.filter(r => isHutangTerbuka(r[12])).map(r => ({
+    id: String(r[11]), tanggal: normTglStr(r[1]), nama: String(r[2]), jenis: String(r[3]), kategori: String(r[4]),
+    total: Number(r[5]) || 0, quantity: Number(r[6]) || 0, satuanPurchase: r[7], status: String(r[12]), catatan: String(r[13] || "")
+  }));
+  return jsonOkData({ hutang });
+}
+// Bayar hutang: baris yg SAMA di-update (tidak ada baris kedua). Tanggal
+// Pembelian TETAP (barang diterima di tanggal itu); kolom O = tanggal bayar.
+// Kalau nominal bayar > total (bunga/biaya paylater), Total ikut dinaikkan
+// (biaya tambahan masuk ke harga barang, sama seperti ongkir).
+function handleLunasiHutang(ss, data) {
+  const id = String(data.id || ""), tgl = normTglStr(data.tanggal), nominal = Number(data.nominal) || 0;
+  if (!id || !/^\d{4}-\d{2}-\d{2}$/.test(tgl) || !(nominal > 0)) return jsonError("Pilih hutang, isi tanggal & nominal bayar");
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    const sh = ss.getSheetByName(SHEET_PROCUREMENT);
+    const baris = rptCariBarisId(sh, 12, id);
+    if (baris < 0) return jsonError("Baris hutang tidak ditemukan");
+    const r = sh.getRange(baris, 1, 1, 14).getValues()[0];
+    if (!isHutangTerbuka(r[12])) return jsonError("Hutang ini sudah lunas");
+    const total = Number(r[5]) || 0, tglBeli = normTglStr(r[1]);
+    if (tgl < tglBeli) return jsonError("Tanggal bayar tidak boleh sebelum tanggal pembelian (" + tglBeli + ")");
+    const totalBaru = Math.max(total, nominal);
+    const asal = String(r[13] || "").trim() || "Hutang (" + tglBeli + ")";
+    const ket = asal + " dibayar " + rptFmtRp(nominal) + " (" + tgl + ")";
+    pastikanKolomTglBayarHutang(sh);
+    if (totalBaru !== total) sh.getRange(baris, 6).setValue(totalBaru);
+    sh.getRange(baris, 13, 1, 3).setValues([["Lunas", ket, tgl]]);
+    rptLog(ss, SHEET_PROCUREMENT, "Bayar Hutang", id, { status: String(r[12]), total: total }, { status: "Lunas", total: totalBaru, tanggalBayar: tgl }, ket);
+    invalidateProcurementCache();
+    return jsonOkData({ total: totalBaru, keterangan: ket });
   } finally { lock.releaseLock(); }
 }
 
