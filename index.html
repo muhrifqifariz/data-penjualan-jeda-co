@@ -550,7 +550,7 @@
 <script>
 // ================== KONFIGURASI ==================
 const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbys_3TssKzKvycmsQqI8MHg12aqUnFUpuTl8ZACXAyUrK5mnWNsaC1bmbMd1Tt8GhTl/exec";
-const APP_VERSION = "2026-12-16-riwayat-v9"; // ganti tiap update, buat cek device mana yg belum update
+const APP_VERSION = "2026-12-16-auto-update-v10"; // ganti tiap update, buat cek device mana yg belum update
 document.getElementById("appVersionLabel").textContent = APP_VERSION;
 // ==================================================
 
@@ -1611,9 +1611,16 @@ $("addMenuBtn").addEventListener("click", async () => {
 loadMenu();
 // Start: loadMenu() dipanggil di bawah
 if("serviceWorker" in navigator){
+  // Cek versi baru: saat app dibuka, saat app kembali dibuka dari background
+  // (HP rider sering membiarkan app terbuka seharian), dan tiap 15 menit.
+  // updateViaCache "none" = sw.js selalu diambil langsung dari server, bukan cache HP.
+  let swReg = null;
+  const cekUpdateApp = () => { if(swReg) swReg.update().catch(()=>{}); };
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("sw.js").catch(()=>{});
+    navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then(r => { swReg = r; cekUpdateApp(); }).catch(()=>{});
   });
+  document.addEventListener("visibilitychange", () => { if(document.visibilityState === "visible") cekUpdateApp(); });
+  setInterval(cekUpdateApp, 15 * 60 * 1000);
   // Auto-reload SEKALI saat service worker baru ambil alih (abis update) --
   // sebelumnya user harus refresh manual dulu baru dapet versi terbaru.
   let swSudahReload = false;

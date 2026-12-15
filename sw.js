@@ -1,4 +1,4 @@
-const CACHE_NAME = "catatan-penjualan-v26";
+const CACHE_NAME = "catatan-penjualan-v27";
 const ASSETS = ["./index.html", "./manifest.json", "./icon-192.png", "./icon-512.png", "./logo-header.png"];
 
 self.addEventListener("install", (event) => {
@@ -25,7 +25,10 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   event.respondWith(
-    fetch(event.request)
+    // Halaman (index.html) selalu dicek ke server, tidak pakai cache HTTP browser
+    (event.request.mode === "navigate" || event.request.url.endsWith(".html")
+      ? fetch(event.request.url, { cache: "no-cache", credentials: "same-origin" })
+      : fetch(event.request))
       .then((response) => {
         const copy = response.clone();
         caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
