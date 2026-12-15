@@ -499,6 +499,10 @@
             <span>QRIS</span>
             <input type="text" id="ownerBackdateQris" inputmode="numeric" placeholder="Rp0">
           </div>
+          <div class="setoran-row">
+            <span>Belanja Es Batu</span>
+            <input type="text" id="ownerBackdateEsBatu" inputmode="numeric" placeholder="Rp0">
+          </div>
         </div>
         <button class="primary" id="ownerBackdateSubmitBtn" style="margin-top:12px;">Simpan Data Backdate</button>
         <p class="status" id="ownerBackdateSubmitStatusMsg"></p>
@@ -550,7 +554,7 @@
 <script>
 // ================== KONFIGURASI ==================
 const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbys_3TssKzKvycmsQqI8MHg12aqUnFUpuTl8ZACXAyUrK5mnWNsaC1bmbMd1Tt8GhTl/exec";
-const APP_VERSION = "2026-12-16-backdate-sisa-v11"; // ganti tiap update, buat cek device mana yg belum update
+const APP_VERSION = "2026-12-16-backdate-pg-esbatu-v12"; // ganti tiap update, buat cek device mana yg belum update
 document.getElementById("appVersionLabel").textContent = APP_VERSION;
 // ==================================================
 
@@ -782,7 +786,7 @@ $("ownerBackdateMuatBtn").addEventListener("click", async () => {
     const data = await res.json();
     if(data.status === "ok"){
       ownerBackdateExistingId = id;
-      renderOwnerBackdateForm(data.items, data.modal, data.qris);
+      renderOwnerBackdateForm(data.items, data.modal, data.qris, data.esBatu);
       $("ownerBackdateStatusMsg").textContent = "Data existing dimuat, siap diedit.";
       $("ownerBackdateStatusMsg").className = "status ok";
     } else {
@@ -791,13 +795,13 @@ $("ownerBackdateMuatBtn").addEventListener("click", async () => {
   }catch(e){
     // Tidak ada data existing utk rider+tanggal ini -> mulai kosong (input baru)
     ownerBackdateExistingId = null;
-    renderOwnerBackdateForm([], 0, 0);
+    renderOwnerBackdateForm([], 0, 0, 0);
     $("ownerBackdateStatusMsg").textContent = "Belum ada data utk rider+tanggal ini, silakan input baru.";
     $("ownerBackdateStatusMsg").className = "status";
   }
 });
 
-function renderOwnerBackdateForm(existingItems, modal, qris){
+function renderOwnerBackdateForm(existingItems, modal, qris, esBatu){
   const existingByMenu = {};
   existingItems.forEach(it => existingByMenu[it.menu] = it);
 
@@ -813,15 +817,19 @@ function renderOwnerBackdateForm(existingItems, modal, qris){
       const existing = existingByMenu[m.menu];
       const stockAwal = existing ? existing.stockAwal : "";
       const terjual = existing ? existing.terjual : "";
-      const pg = existing ? (Number(existing.pecah) || 0) + (Number(existing.gratis) || 0) : 0;
-      const pgKet = existing && pg ? [existing.pecah ? "pecah " + existing.pecah : "", existing.gratis ? "gratis " + existing.gratis : ""].filter(Boolean).join(", ") : "";
+      const pecah = existing && Number(existing.pecah) ? existing.pecah : "";
+      const gratis = existing && Number(existing.gratis) ? existing.gratis : "";
       html += `
-        <div class="menu-item" data-menu="${m.menu}" data-kategori="${m.kategori}" data-sub="${m.subKategori || ''}" data-satuan="${satuan}" data-konversi="${m.konversi || 1}" data-harga="${m.harga}" data-pg="${pg}" data-pgket="${pgKet}">
+        <div class="menu-item" data-menu="${m.menu}" data-kategori="${m.kategori}" data-sub="${m.subKategori || ''}" data-satuan="${satuan}" data-konversi="${m.konversi || 1}" data-harga="${m.harga}">
           <div class="menu-item-name">${m.menu}</div>
           <div class="menu-item-harga">${formatRupiah(m.harga)} / ${satuan}</div>
           <div class="row2">
             <div><label style="font-size:11px;">Stock Awal</label><input type="number" class="stockAwal" value="${stockAwal}" placeholder="0"></div>
             <div><label style="font-size:11px;">Terjual</label><input type="number" class="terjual" value="${terjual}" placeholder="0"></div>
+          </div>
+          <div class="row2">
+            <div><label style="font-size:11px;">Pecah</label><input type="number" class="pecah" value="${pecah}" placeholder="0" min="0"></div>
+            <div><label style="font-size:11px;">Gratis (loyalty)</label><input type="number" class="gratis" value="${gratis}" placeholder="0" min="0"></div>
           </div>
           <div class="bdSisa" style="font-size:12.5px; font-weight:600; margin-top:6px;"></div>
         </div>`;
@@ -833,11 +841,12 @@ function renderOwnerBackdateForm(existingItems, modal, qris){
     const hitung = () => {
       const sa = parseFloat(item.querySelector(".stockAwal").value) || 0;
       const t = parseFloat(item.querySelector(".terjual").value) || 0;
-      const pg = Number(item.dataset.pg) || 0;
+      const p = parseFloat(item.querySelector(".pecah").value) || 0;
+      const g = parseFloat(item.querySelector(".gratis").value) || 0;
       const el = item.querySelector(".bdSisa");
-      if(!sa && !t && !pg){ el.textContent = ""; return; }
-      const sisa = sa - t - pg;
-      el.textContent = "Sisa: " + sisa + " " + item.dataset.satuan + (item.dataset.pgket ? " (sudah dikurangi " + item.dataset.pgket + ")" : "") + (sisa < 0 ? " ⚠️ terjual melebihi stock" : "");
+      if(!sa && !t && !p && !g){ el.textContent = ""; return; }
+      const sisa = sa - t - p - g;
+      el.textContent = "Sisa: " + sisa + " " + item.dataset.satuan + (sisa < 0 ? " ⚠️ terjual + pecah + gratis melebihi stock" : "");
       el.style.color = sisa < 0 ? "var(--danger, #B4432E)" : "var(--ink-soft)";
     };
     item.querySelectorAll("input").forEach(i => i.addEventListener("input", hitung));
@@ -845,10 +854,12 @@ function renderOwnerBackdateForm(existingItems, modal, qris){
   });
   $("ownerBackdateModal").value = modal ? "Rp" + Number(modal).toLocaleString("id-ID") : "";
   $("ownerBackdateQris").value = qris ? "Rp" + Number(qris).toLocaleString("id-ID") : "";
+  $("ownerBackdateEsBatu").value = esBatu ? "Rp" + Number(esBatu).toLocaleString("id-ID") : "";
   $("ownerBackdateFormWrap").style.display = "block";
 }
 attachRupiahInput($("ownerBackdateModal"));
 attachRupiahInput($("ownerBackdateQris"));
+attachRupiahInput($("ownerBackdateEsBatu"));
 
 $("ownerBackdateSubmitBtn").addEventListener("click", async () => {
   const rider = $("ownerBackdateRider").value;
@@ -857,17 +868,20 @@ $("ownerBackdateSubmitBtn").addEventListener("click", async () => {
   document.querySelectorAll("#ownerBackdateMenuCard .menu-item").forEach(item => {
     const s = parseFloat(item.querySelector(".stockAwal").value) || 0;
     const t = parseFloat(item.querySelector(".terjual").value) || 0;
-    if(s === 0 && t === 0) return;
+    const p = Math.max(0, parseFloat(item.querySelector(".pecah").value) || 0);
+    const g = Math.max(0, parseFloat(item.querySelector(".gratis").value) || 0);
+    if(s === 0 && t === 0 && p === 0 && g === 0) return;
     items.push({
       menu: item.dataset.menu, kategori: item.dataset.kategori,
       subKategori: item.dataset.sub, satuan: item.dataset.satuan,
       konversi: parseFloat(item.dataset.konversi) || 1,
       harga: parseFloat(item.dataset.harga) || 0,
-      stockAwal: s, terjual: t
+      stockAwal: s, terjual: t, pecah: p, gratis: g
     });
   });
   const modal = parseRupiahInput($("ownerBackdateModal"));
   const qris = parseRupiahInput($("ownerBackdateQris"));
+  const esBatu = parseRupiahInput($("ownerBackdateEsBatu"));
 
   $("ownerBackdateSubmitBtn").disabled = true;
   $("ownerBackdateSubmitStatusMsg").textContent = "Menyimpan...";
@@ -880,7 +894,7 @@ $("ownerBackdateSubmitBtn").addEventListener("click", async () => {
     // ada (dari "Muat Data") maupun yg benar2 baru, sama2 aman -- tidak akan
     // menghapus item lama yg kebetulan tidak ikut disubmit ulang (beda dari
     // updateSubmission yg hapus SEMUA baris lama dulu baru tulis ulang).
-    await sendToServer({ action: "submitDay", requestId: generateRequestId(), rider, tanggal, items, modal, qris });
+    await sendToServer({ action: "submitDay", requestId: generateRequestId(), rider, tanggal, items, modal, qris, esBatu });
     $("ownerBackdateSubmitStatusMsg").textContent = "Tersimpan ✓";
     $("ownerBackdateSubmitStatusMsg").className = "status ok";
     // Langsung tampilkan summary dari data yang benar-benar tersimpan di Sheet
