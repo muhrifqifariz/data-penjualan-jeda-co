@@ -399,6 +399,15 @@
       <button class="primary" id="submitBtn">Tutup Hari Ini</button>
       <button class="secondary" id="editDataBtn" style="display:none;">Edit Data Hari Ini</button>
       <p class="status" id="statusMsg"></p>
+
+      <div class="card" style="margin-top:18px;">
+        <p class="form-section-title" style="margin-top:0">📅 Lihat Data Hari Sebelumnya</p>
+        <p style="font-size:11.5px; color:var(--ink-soft); margin:0 0 10px;">Hanya untuk dilihat. Data hari lalu tidak bisa diubah dari sini.</p>
+        <label for="riwayatTanggal">Tanggal</label>
+        <input type="date" id="riwayatTanggal">
+        <button class="secondary" id="riwayatLihatBtn" style="margin-top:10px;">Lihat Data</button>
+        <p class="status" id="riwayatStatusMsg"></p>
+      </div>
     </div>
   </section>
 
@@ -454,6 +463,18 @@
         <p class="status" id="ownerPasswordStatusMsg"></p>
       </div>
 
+      <!-- ---- Lihat Data Rider ---- -->
+      <div class="card">
+        <p class="form-section-title" style="margin-top:0">Lihat Data Rider</p>
+        <p style="font-size:11.5px; color:var(--ink-soft); margin:0 0 10px;">Lihat ringkasan jualan, sisa & setoran rider di tanggal mana pun (hanya lihat).</p>
+        <label for="ownerLihatRider">Nama Rider</label>
+        <select id="ownerLihatRider"><option value="">— Pilih Rider —</option></select>
+        <label for="ownerLihatTanggal">Tanggal</label>
+        <input type="date" id="ownerLihatTanggal">
+        <button class="secondary" id="ownerLihatBtn" style="margin-top:10px;">Lihat Data</button>
+        <p class="status" id="ownerLihatStatusMsg"></p>
+      </div>
+
       <!-- ---- Input/Edit Backdate ---- -->
       <div class="card">
         <p class="form-section-title" style="margin-top:0">Input / Edit Backdate</p>
@@ -488,8 +509,8 @@
   <!-- ===================== SCREEN: REPORT ===================== -->
   <section class="screen" id="reportScreen">
     <div class="report-header">
-      <div class="check">✓</div>
-      <h1>Data Tersimpan</h1>
+      <div class="check" id="reportCheck">✓</div>
+      <h1 id="reportJudul">Data Tersimpan</h1>
       <p class="sub" id="reportSubtitle"></p>
     </div>
 
@@ -519,6 +540,7 @@
       <div class="report-row total grand"><span>Setoran Cash</span><span class="rp" id="reportSetoran">Rp0</span></div>
       <p id="reportAmbilKomisiNote" style="font-size:11.5px; color:var(--ink-soft); text-align:center; margin:8px 0 0;"></p>
     </div>
+    <p id="reportBelumTutup" class="status err" style="display:none; text-align:center;">Hari ini belum ditutup (belum ada data Setoran). Angka penjualan di atas dari input terakhir.</p>
 
     <button class="primary" id="backToEntryBtn">Input Data Baru</button>
   </section>
@@ -528,7 +550,7 @@
 <script>
 // ================== KONFIGURASI ==================
 const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbys_3TssKzKvycmsQqI8MHg12aqUnFUpuTl8ZACXAyUrK5mnWNsaC1bmbMd1Tt8GhTl/exec";
-const APP_VERSION = "2026-11-10-esbatu-v8"; // ganti tiap update, buat cek device mana yg belum update
+const APP_VERSION = "2026-12-16-riwayat-v9"; // ganti tiap update, buat cek device mana yg belum update
 document.getElementById("appVersionLabel").textContent = APP_VERSION;
 // ==================================================
 
@@ -544,6 +566,7 @@ function currentOperasional(){
 }
 let riderAmbilKomisiMap = {}; // {"Pak Jay":"Harian", "Mas Restu":"Bulanan", ...}
 let daftarRiderGlobal = []; // dipakai ulang utk dropdown rider di Panel Owner
+let daftarRiderSemua = []; // termasuk rider yg sudah tidak aktif (utk lihat data lama)
 function currentAmbilKomisi(){
   const rider = $("riderInput").value.trim();
   return riderAmbilKomisiMap[rider] === "Bulanan" ? "Bulanan" : "Harian";
@@ -698,6 +721,10 @@ $("ownerPinInput").addEventListener("keydown", (e) => { if(e.key === "Enter") $(
 async function muatOwnerPanelData(){
   const optsHtml = '<option value="">— Pilih Rider —</option>' + daftarRiderGlobal.map(r => `<option value="${r}">${r}</option>`).join("");
   $("ownerBackdateRider").innerHTML = optsHtml;
+  const pilihLihat = $("ownerLihatRider").value;
+  $("ownerLihatRider").innerHTML = '<option value="">— Pilih Rider —</option>' + (daftarRiderSemua.length ? daftarRiderSemua : daftarRiderGlobal).map(r => `<option value="${r}">${r}${daftarRiderGlobal.includes(r) ? "" : " (tidak aktif)"}</option>`).join(""); $("ownerLihatRider").value = pilihLihat;
+  if(!$("ownerLihatTanggal").value){ const k = new Date(); k.setDate(k.getDate() - 1); $("ownerLihatTanggal").value = localDateStr(k); }
+  $("ownerLihatTanggal").max = localDateStr(new Date());
   if(!$("ownerBackdateTanggal").value) $("ownerBackdateTanggal").value = localDateStr(new Date());
 
   const card = $("ownerPasswordListCard");
@@ -991,6 +1018,7 @@ async function loadMenu(){
     const savedRider = localStorage.getItem("nama_rider") || "";
     const select = $("riderInput");
     daftarRiderGlobal = data.riders || [];
+    daftarRiderSemua = data.ridersSemua || daftarRiderGlobal;
     select.innerHTML = '<option value="">— Pilih Rider —</option>' +
       daftarRiderGlobal.map(r => `<option value="${r}">${r}</option>`).join("");
     if(savedRider) select.value = savedRider;
@@ -1432,7 +1460,15 @@ async function deleteMenu(nama){
   }
 }
 
-function renderReport(snapshot){
+let reportKembaliKe = "entryScreen";
+function renderReport(snapshot, opts){
+  opts = opts || {};
+  const lihat = !!opts.lihat;
+  reportKembaliKe = opts.kembaliKe || "entryScreen";
+  $("reportCheck").textContent = lihat ? "📋" : "✓";
+  $("reportJudul").textContent = lihat ? "Data Penjualan" : "Data Tersimpan";
+  $("backToEntryBtn").textContent = lihat ? "Kembali" : "Input Data Baru";
+  $("reportBelumTutup").style.display = lihat && snapshot.belumDitutup ? "" : "none";
   const rider = snapshot.rider;
   const tanggalObj = new Date(snapshot.tanggal + "T00:00:00");
   const tanggalStr = tanggalObj.toLocaleDateString("id-ID", { weekday:"long", day:"numeric", month:"long", year:"numeric" });
@@ -1490,7 +1526,54 @@ function renderReport(snapshot){
 }
 
 $("backToEntryBtn").addEventListener("click", () => {
-  showScreen("entryScreen");
+  showScreen(reportKembaliKe);
+  window.scrollTo(0, 0);
+});
+
+// ---------- Lihat data hari sebelumnya (hanya baca, pakai action getSubmission) ----------
+async function lihatDataRider(rider, tanggal, statusEl, kembaliKe){
+  statusEl.textContent = "Memuat..."; statusEl.className = "status";
+  try{
+    const res = await fetch(SCRIPT_URL + "?action=getSubmission&id=" + encodeURIComponent(rider + "|" + tanggal));
+    const d = await res.json();
+    if(d.status !== "ok") throw new Error("kosong");
+    let rpMinuman = 0, rpCookies = 0;
+    (d.items || []).forEach(it => {
+      const rp = (Number(it.terjual) || 0) * (Number(it.harga) || 0);
+      if(it.kategori === "Cookies") rpCookies += rp; else rpMinuman += rp;
+    });
+    const belumDitutup = !d.setoranCash && !d.totalPenjualan;
+    renderReport({
+      rider, tanggal, items: d.items || [],
+      rpMinuman, rpCookies, grandTotal: belumDitutup ? rpMinuman + rpCookies : d.totalPenjualan,
+      modal: d.modal, qris: d.qris, esBatu: d.esBatu,
+      komisiPlusOps: (Number(d.totalKomisi) || 0) + (Number(d.operasional) || 0),
+      setoranCash: d.setoranCash, jumlahCup: d.jumlahCup, jumlahCookies: d.jumlahCookies,
+      ambilKomisi: d.ambilKomisi, belumDitutup
+    }, { lihat: true, kembaliKe });
+    statusEl.textContent = "";
+    window.scrollTo(0, 0);
+  }catch(e){
+    statusEl.textContent = e.message === "kosong" ? "Tidak ada data " + rider + " di tanggal ini." : "Gagal memuat — cek koneksi internet.";
+    statusEl.className = "status err";
+  }
+}
+(function(){
+  const kemarin = new Date(); kemarin.setDate(kemarin.getDate() - 1);
+  $("riwayatTanggal").value = localDateStr(kemarin);
+  $("riwayatTanggal").max = localDateStr(new Date());
+})();
+$("riwayatLihatBtn").addEventListener("click", () => {
+  const rider = $("riderInput").value, tanggal = $("riwayatTanggal").value;
+  if(!rider || !riderTerverifikasiSesiIni.has(rider)) return;
+  if(!tanggal){ $("riwayatStatusMsg").textContent = "Pilih tanggal dulu"; $("riwayatStatusMsg").className = "status err"; return; }
+  if(tanggal > localDateStr(new Date())){ $("riwayatStatusMsg").textContent = "Tanggal belum lewat"; $("riwayatStatusMsg").className = "status err"; return; }
+  lihatDataRider(rider, tanggal, $("riwayatStatusMsg"), "entryScreen");
+});
+$("ownerLihatBtn").addEventListener("click", () => {
+  const rider = $("ownerLihatRider").value, tanggal = $("ownerLihatTanggal").value;
+  if(!rider || !tanggal){ $("ownerLihatStatusMsg").textContent = "Pilih rider & tanggal dulu"; $("ownerLihatStatusMsg").className = "status err"; return; }
+  lihatDataRider(rider, tanggal, $("ownerLihatStatusMsg"), "ownerPanelScreen");
 });
 
 $("addMenuBtn").addEventListener("click", async () => {
