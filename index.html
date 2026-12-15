@@ -550,7 +550,7 @@
 <script>
 // ================== KONFIGURASI ==================
 const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbys_3TssKzKvycmsQqI8MHg12aqUnFUpuTl8ZACXAyUrK5mnWNsaC1bmbMd1Tt8GhTl/exec";
-const APP_VERSION = "2026-12-16-auto-update-v10"; // ganti tiap update, buat cek device mana yg belum update
+const APP_VERSION = "2026-12-16-backdate-sisa-v11"; // ganti tiap update, buat cek device mana yg belum update
 document.getElementById("appVersionLabel").textContent = APP_VERSION;
 // ==================================================
 
@@ -813,18 +813,36 @@ function renderOwnerBackdateForm(existingItems, modal, qris){
       const existing = existingByMenu[m.menu];
       const stockAwal = existing ? existing.stockAwal : "";
       const terjual = existing ? existing.terjual : "";
+      const pg = existing ? (Number(existing.pecah) || 0) + (Number(existing.gratis) || 0) : 0;
+      const pgKet = existing && pg ? [existing.pecah ? "pecah " + existing.pecah : "", existing.gratis ? "gratis " + existing.gratis : ""].filter(Boolean).join(", ") : "";
       html += `
-        <div class="menu-item" data-menu="${m.menu}" data-kategori="${m.kategori}" data-sub="${m.subKategori || ''}" data-satuan="${satuan}" data-konversi="${m.konversi || 1}" data-harga="${m.harga}">
+        <div class="menu-item" data-menu="${m.menu}" data-kategori="${m.kategori}" data-sub="${m.subKategori || ''}" data-satuan="${satuan}" data-konversi="${m.konversi || 1}" data-harga="${m.harga}" data-pg="${pg}" data-pgket="${pgKet}">
           <div class="menu-item-name">${m.menu}</div>
           <div class="menu-item-harga">${formatRupiah(m.harga)} / ${satuan}</div>
           <div class="row2">
             <div><label style="font-size:11px;">Stock Awal</label><input type="number" class="stockAwal" value="${stockAwal}" placeholder="0"></div>
             <div><label style="font-size:11px;">Terjual</label><input type="number" class="terjual" value="${terjual}" placeholder="0"></div>
           </div>
+          <div class="bdSisa" style="font-size:12.5px; font-weight:600; margin-top:6px;"></div>
         </div>`;
     });
   });
   $("ownerBackdateMenuCard").innerHTML = html;
+  // Info sisa live: Stock Awal − Terjual − (pecah + gratis yg sudah tercatat)
+  $("ownerBackdateMenuCard").querySelectorAll(".menu-item").forEach(item => {
+    const hitung = () => {
+      const sa = parseFloat(item.querySelector(".stockAwal").value) || 0;
+      const t = parseFloat(item.querySelector(".terjual").value) || 0;
+      const pg = Number(item.dataset.pg) || 0;
+      const el = item.querySelector(".bdSisa");
+      if(!sa && !t && !pg){ el.textContent = ""; return; }
+      const sisa = sa - t - pg;
+      el.textContent = "Sisa: " + sisa + " " + item.dataset.satuan + (item.dataset.pgket ? " (sudah dikurangi " + item.dataset.pgket + ")" : "") + (sisa < 0 ? " ⚠️ terjual melebihi stock" : "");
+      el.style.color = sisa < 0 ? "var(--danger, #B4432E)" : "var(--ink-soft)";
+    };
+    item.querySelectorAll("input").forEach(i => i.addEventListener("input", hitung));
+    hitung();
+  });
   $("ownerBackdateModal").value = modal ? "Rp" + Number(modal).toLocaleString("id-ID") : "";
   $("ownerBackdateQris").value = qris ? "Rp" + Number(qris).toLocaleString("id-ID") : "";
   $("ownerBackdateFormWrap").style.display = "block";
@@ -865,6 +883,8 @@ $("ownerBackdateSubmitBtn").addEventListener("click", async () => {
     await sendToServer({ action: "submitDay", requestId: generateRequestId(), rider, tanggal, items, modal, qris });
     $("ownerBackdateSubmitStatusMsg").textContent = "Tersimpan ✓";
     $("ownerBackdateSubmitStatusMsg").className = "status ok";
+    // Langsung tampilkan summary dari data yang benar-benar tersimpan di Sheet
+    await lihatDataRider(rider, tanggal, $("ownerBackdateSubmitStatusMsg"), "ownerPanelScreen", true);
   }catch(err){
     $("ownerBackdateSubmitStatusMsg").textContent = "Gagal: " + err.message;
     $("ownerBackdateSubmitStatusMsg").className = "status err";
@@ -1465,9 +1485,9 @@ function renderReport(snapshot, opts){
   opts = opts || {};
   const lihat = !!opts.lihat;
   reportKembaliKe = opts.kembaliKe || "entryScreen";
-  $("reportCheck").textContent = lihat ? "📋" : "✓";
-  $("reportJudul").textContent = lihat ? "Data Penjualan" : "Data Tersimpan";
-  $("backToEntryBtn").textContent = lihat ? "Kembali" : "Input Data Baru";
+  $("reportCheck").textContent = lihat && !opts.tersimpan ? "📋" : "✓";
+  $("reportJudul").textContent = lihat && !opts.tersimpan ? "Data Penjualan" : "Data Tersimpan";
+  $("backToEntryBtn").textContent = opts.tersimpan ? "Kembali ke Panel Owner" : lihat ? "Kembali" : "Input Data Baru";
   $("reportBelumTutup").style.display = lihat && snapshot.belumDitutup ? "" : "none";
   const rider = snapshot.rider;
   const tanggalObj = new Date(snapshot.tanggal + "T00:00:00");
@@ -1531,7 +1551,7 @@ $("backToEntryBtn").addEventListener("click", () => {
 });
 
 // ---------- Lihat data hari sebelumnya (hanya baca, pakai action getSubmission) ----------
-async function lihatDataRider(rider, tanggal, statusEl, kembaliKe){
+async function lihatDataRider(rider, tanggal, statusEl, kembaliKe, tersimpan){
   statusEl.textContent = "Memuat..."; statusEl.className = "status";
   try{
     const res = await fetch(SCRIPT_URL + "?action=getSubmission&id=" + encodeURIComponent(rider + "|" + tanggal));
@@ -1550,7 +1570,7 @@ async function lihatDataRider(rider, tanggal, statusEl, kembaliKe){
       komisiPlusOps: (Number(d.totalKomisi) || 0) + (Number(d.operasional) || 0),
       setoranCash: d.setoranCash, jumlahCup: d.jumlahCup, jumlahCookies: d.jumlahCookies,
       ambilKomisi: d.ambilKomisi, belumDitutup
-    }, { lihat: true, kembaliKe });
+    }, { lihat: true, kembaliKe, tersimpan: !!tersimpan });
     statusEl.textContent = "";
     window.scrollTo(0, 0);
   }catch(e){
