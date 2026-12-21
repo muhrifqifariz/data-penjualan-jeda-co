@@ -947,9 +947,9 @@ function setupRiderSheet(ss) {
   sheet.getRange("I1").setValue(
     "Tambahkan nama rider baru di kolom A, satu nama per baris. " +
     "Kolom B: pilih \"Harian\" (komisi dikurangi dari setoran tiap hari) atau " +
-    "\"Bulanan\" (komisi TIDAK dikurangi, diakumulasi & dibayar terpisah tiap bulan). " +
+    "\"Bulanan\" (komisi DAN insentif TIDAK dikurangi dari setoran, dikumpulkan & dibayar di gaji akhir bulan). " +
     "Kolom C: Biaya Operasional/Insentif harian utk rider itu (boleh beda-beda tiap " +
-    "rider), selalu dikurangi harian apa pun setting Ambil Komisi-nya. " +
+    "rider); rider Harian dipotong tiap hari, rider Bulanan dibayar akhir bulan. " +
     "Kolom D: \"Botol ke Cup\" (rider nuang dari botol isi 8 cup, tab Acuan " +
     "Stock akan tampilkan konversi botol) atau \"Cup Seal\" (jual langsung dari " +
     "cup segel, TIDAK ada konversi botol sama sekali di Acuan Stock rider ini). " +
@@ -1494,7 +1494,7 @@ function backfillSetoranHilangSept2026() {
     const totalKomisi = hitungKomisiTier(cupMinuman + cupGratis, aturan.Minuman) + hitungKomisiTier(pcsCookies + pcsGratis, aturan.Cookies);
     const operasional = getRiderOperasional(ss, t.rider);
     const ambilKomisi = getRiderAmbilKomisi(ss, t.rider);
-    const setoranCash = totalPenjualan + t.modal - t.qris - operasional - (ambilKomisi === "Harian" ? totalKomisi : 0);
+    const setoranCash = totalPenjualan + t.modal - t.qris - potonganHarianRider(ambilKomisi, operasional, totalKomisi);
 
     const appendRow = findLastDataRow(setoranSheet, 1) + 1;
     setoranSheet.getRange(appendRow, 1, 1, 13).setValues([[
@@ -1585,7 +1585,7 @@ function koreksiKomisiInsentifHistoris() {
     const totalKomisiBaru = koreksi.bonus;
     const operasionalBaru = koreksi.insentif;
     const esBatu = esBatuKol[i] ? Number(esBatuKol[i][0]) || 0 : 0;
-    const setoranCashBaru = totalPenjualan + modal - qris - operasionalBaru - (ambilKomisi === "Harian" ? totalKomisiBaru : 0) - esBatu;
+    const setoranCashBaru = totalPenjualan + modal - qris - potonganHarianRider(ambilKomisi, operasionalBaru, totalKomisiBaru) - esBatu;
 
     // Ubah LANGSUNG di array di memori (belum ditulis ke sheet dulu -- ditulis
     // sekaligus semua di bawah, bukan per-baris, biar cepat)
@@ -1662,6 +1662,13 @@ function getAturanData(ss) {
   return aturan;
 }
 
+// Yang dipotong dari setoran harian. Rider "Harian": insentif + komisi
+// diambil tiap hari (dipotong dari setoran). Rider "Bulanan": insentif DAN
+// komisi TIDAK dipotong harian -- dikumpulkan & dibayar di gaji akhir bulan.
+function potonganHarianRider(ambilKomisi, operasional, komisi) {
+  return ambilKomisi === "Bulanan" ? 0 : (Number(operasional) || 0) + (Number(komisi) || 0);
+}
+
 // Ambil setting Harian/Bulanan utk rider tertentu dari sheet Rider (default "Harian").
 function getRiderAmbilKomisi(ss, rider) {
   const riderSheet = ss.getSheetByName(SHEET_RIDER);
@@ -1719,7 +1726,7 @@ function syncGajiOtomatis(ss, rider, tanggal, komisi, operasional, ambilKomisi) 
 
   const rowsToAdd = [];
   const now = new Date();
-  if (operasional > 0) {
+  if (operasional > 0 && ambilKomisi !== "Bulanan") {
     rowsToAdd.push([now, tanggal, namaInsentif, "Gaji", "Gaji", operasional, 1, "", 1, "", "Insentif Harian", Utilities.getUuid()]);
   }
   if (ambilKomisi === "Harian" && komisi > 0) {
@@ -1763,7 +1770,7 @@ function syncGajiOtomatisBulk(ss, updates) {
   updates.forEach(u => {
     const namaInsentif = "Insentif Harian - " + u.rider + " - " + u.tanggal;
     const namaBonus = "Bonus Harian - " + u.rider + " - " + u.tanggal;
-    if (u.operasional > 0) {
+    if (u.operasional > 0 && u.ambilKomisi !== "Bulanan") {
       newRows.push([now, u.tanggal, namaInsentif, "Gaji", "Gaji", u.operasional, 1, "", 1, "", "Insentif Harian", Utilities.getUuid(), "", ""]);
     }
     if (u.ambilKomisi === "Harian" && u.komisi > 0) {
@@ -2846,7 +2853,7 @@ function handleGetGajiRider(ss, params) {
     if (row[0] === rider) { gajiDasarHarian = row[4] || 40000; break; }
   }
 
-  let jumlahHariHadir = 0, totalKomisi = 0, totalOperasional = 0;
+  let jumlahHariHadir = 0, totalKomisi = 0, totalOperasional = 0, komisiBulanan = 0, operasionalBulanan = 0;
   const lastSetoranRow = findLastDataRow(setoranSheet, 1);
   if (lastSetoranRow > 1) {
     setoranSheet.getRange(2, 1, lastSetoranRow - 1, 13).getValues().forEach(row => {
@@ -2856,6 +2863,9 @@ function handleGetGajiRider(ss, params) {
       jumlahHariHadir++;
       totalKomisi += row[4] || 0;
       totalOperasional += row[7] || 0;
+      // Hari dgn setting "Bulanan" (kolom M): insentif & komisi belum diterima
+      // harian -> wajib dibayar di gaji akhir bulan.
+      if (row[12] === "Bulanan") { komisiBulanan += row[4] || 0; operasionalBulanan += row[7] || 0; }
     });
   }
 
@@ -2898,7 +2908,7 @@ function handleGetGajiRider(ss, params) {
     jumlahHariHadir, jumlahLibur, jumlahSakit, jumlahLiburSakit, jumlahLiburSakitDibayar, jumlahLiburSakitTidakDibayar,
     jumlahDayOff, jumlahAbsen, jumlahHariDibayar, gajiDasarHarian, gajiDasar,
     totalOperasional, totalKomisi, totalCupCookies, totalCupCookiesAsli, totalCupGratis, bonusBulanan,
-    bonusTierLabel, totalGaji, penyesuaian, penyesuaianCupCookies
+    bonusTierLabel, totalGaji, penyesuaian, penyesuaianCupCookies, komisiBulanan, operasionalBulanan
   })).setMimeType(ContentService.MimeType.JSON);
 }
 
@@ -4613,7 +4623,7 @@ function doPost(e) {
         const esBatuLama = esBatuLamaSetoran(setoranSheet, setoranRowIndex);
         const esBatu = data.esBatu !== undefined ? Math.max(0, Number(data.esBatu) || 0) : esBatuLama;
         if (esBatu > 5000000) return jsonError("Nominal belanja es batu tidak wajar, submit DIBATALKAN. Cek lagi angkanya.");
-        const setoranCash = totalPenjualan + modal - qris - operasional - komisiDikurangi - esBatu;
+        const setoranCash = totalPenjualan + modal - qris - potonganHarianRider(ambilKomisi, operasional, totalKomisi) - esBatu;
         const setoranRow = [
           now, data.tanggal, data.rider,
           totalPenjualan, totalKomisi,
@@ -5400,7 +5410,7 @@ function doPost(e) {
         }
         const esBatuLama = esBatuLamaSetoran(setoranSheet, setoranRowIndex);
         const esBatu = data.esBatu !== undefined ? Math.max(0, Number(data.esBatu) || 0) : esBatuLama;
-        const setoranCash = totalPenjualan + modal - qris - operasional - (ambilKomisi === "Harian" ? totalKomisi : 0) - esBatu;
+        const setoranCash = totalPenjualan + modal - qris - potonganHarianRider(ambilKomisi, operasional, totalKomisi) - esBatu;
         const setoranRowValues = [
           now, data.tanggal, data.rider, totalPenjualan, totalKomisi,
           modal, qris, operasional, setoranCash, id, cupMinuman, pcsCookies, ambilKomisi

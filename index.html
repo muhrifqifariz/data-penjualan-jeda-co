@@ -546,6 +546,8 @@
     </div>
     <p id="reportBelumTutup" class="status err" style="display:none; text-align:center;">Hari ini belum ditutup (belum ada data Setoran). Angka penjualan di atas dari input terakhir.</p>
 
+    <button class="primary" id="shareWaBtn" style="background:#25D366; border-color:#25D366; margin-bottom:10px;">📤 Kirim ke WhatsApp</button>
+    <p class="status" id="shareWaMsg" style="text-align:center"></p>
     <button class="primary" id="backToEntryBtn">Input Data Baru</button>
   </section>
 
@@ -554,7 +556,7 @@
 <script>
 // ================== KONFIGURASI ==================
 const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbys_3TssKzKvycmsQqI8MHg12aqUnFUpuTl8ZACXAyUrK5mnWNsaC1bmbMd1Tt8GhTl/exec";
-const APP_VERSION = "2026-12-16-backdate-pg-esbatu-v12"; // ganti tiap update, buat cek device mana yg belum update
+const APP_VERSION = "2026-12-21-gaji-bulanan-wa-v13"; // ganti tiap update, buat cek device mana yg belum update
 document.getElementById("appVersionLabel").textContent = APP_VERSION;
 // ==================================================
 
@@ -1315,17 +1317,18 @@ function updateSetoranCash(){
   const modal = parseRupiahInput($("modalInput"));
   const qris = parseRupiahInput($("qrisInput"));
   const ambilKomisi = currentAmbilKomisi();
-  const komisiDikurangi = ambilKomisi === "Harian" ? komisiTotalRp : 0;
+  // Rider "Bulanan": komisi & insentif TIDAK dipotong harian (dibayar di gaji akhir bulan)
+  const potongan = ambilKomisi === "Bulanan" ? 0 : komisiTotalRp + currentOperasional();
   const esBatu = parseRupiahInput($("esBatuInput"));
-  const setoran = grandTotalRp + modal - qris - currentOperasional() - komisiDikurangi - esBatu;
+  const setoran = grandTotalRp + modal - qris - potongan - esBatu;
   const el = $("setoranCashVal");
   el.textContent = formatRupiah(setoran);
   el.classList.toggle("negative", setoran < 0);
   const note = $("ambilKomisiNote");
   if(note){
     note.textContent = ambilKomisi === "Harian"
-      ? "Komisi diambil harian — sudah dikurangi dari Setoran Cash di atas."
-      : "Komisi diambil bulanan — TIDAK dikurangi hari ini, akan diakumulasi & dibayar terpisah.";
+      ? "Komisi + insentif diambil hari ini — sudah dikurangi dari Setoran Cash di atas."
+      : "Komisi + insentif TIDAK diambil hari ini — dikumpulkan & dibayar di gaji akhir bulan.";
   }
 }
 
@@ -1552,12 +1555,116 @@ function renderReport(snapshot, opts){
   const noteEl = $("reportAmbilKomisiNote");
   if(noteEl){
     noteEl.textContent = snapshot.ambilKomisi === "Bulanan"
-      ? "Komisi diambil bulanan — tidak dikurangi hari ini, diakumulasi & dibayar terpisah."
-      : "Komisi diambil harian — sudah dikurangi dari Setoran Cash di atas.";
+      ? "Komisi + insentif TIDAK diambil hari ini — dikumpulkan & dibayar di gaji akhir bulan."
+      : "Komisi + insentif diambil hari ini — sudah dikurangi dari Setoran Cash di atas.";
   }
+  reportSnapshotTerakhir = snapshot;
+  $("shareWaMsg").textContent = "";
 
   showScreen("reportScreen");
 }
+
+// ---------- Kirim hasil penjualan ke WhatsApp (gambar + teks) ----------
+let reportSnapshotTerakhir = null;
+function ringkasLaporan(d){
+  const items = d.items.map(it => {
+    const sisa = it.stockAwal - it.terjual - (it.pecah || 0) - (it.gratis || 0);
+    return { menu: it.menu, terjual: it.terjual, sisa, satuan: it.satuan || "", pecah: it.pecah || 0, gratis: it.gratis || 0, kategori: it.kategori, konversi: it.konversi || 1 };
+  });
+  let sisaCup = 0, sisaPcs = 0, pecah = 0, gratis = 0;
+  items.forEach(i => { if(i.kategori === "Cookies") sisaPcs += i.sisa; else sisaCup += i.sisa * i.konversi; pecah += i.pecah; gratis += i.gratis; });
+  const tgl = new Date(d.tanggal + "T00:00:00").toLocaleDateString("id-ID", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  return { items, sisaCup, sisaPcs, pecah, gratis, tgl };
+}
+function teksLaporanWa(d){
+  const r = ringkasLaporan(d), rp = formatRupiah;
+  const b = [`*Laporan Jualan ${d.rider}*`, r.tgl, "", "*Menu*"];
+  r.items.forEach(i => {
+    const pg = [i.pecah ? `pecah ${i.pecah}` : "", i.gratis ? `gratis ${i.gratis}` : ""].filter(Boolean).join(", ");
+    b.push(`• ${i.menu}: terjual ${i.terjual}, sisa ${i.sisa} ${i.satuan}` + (pg ? ` (${pg})` : ""));
+  });
+  b.push("", `*Terjual:* ${d.jumlahCup || 0} cup` + (d.jumlahCookies ? ` dan ${d.jumlahCookies} cookies` : ""));
+  b.push(`*Sisa:* ${r.sisaCup} cup` + (r.sisaPcs ? ` dan ${r.sisaPcs} cookies` : ""));
+  b.push(`*Total penjualan:* ${rp(d.grandTotal)}`, "");
+  b.push(`Modal: ${rp(d.modal)}`, `QRIS: ${rp(d.qris)}`);
+  if(d.esBatu) b.push(`Es batu: ${rp(d.esBatu)}`);
+  b.push(`Komisi + insentif: ${rp(d.komisiPlusOps)}` + (d.ambilKomisi === "Bulanan" ? " (dibayar akhir bulan)" : " (diambil hari ini)"));
+  b.push(`*Setoran cash: ${rp(d.setoranCash)}*`);
+  return b.join("\n");
+}
+function muatLogoRider(){
+  return new Promise(res => { const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null); im.src = "logo-header.png"; });
+}
+// Digambar langsung di canvas (bukan screenshot HTML) supaya spasi/huruf tidak hilang di Android
+async function gambarLaporanWa(d){
+  const r = ringkasLaporan(d), rp = formatRupiah;
+  const W = 400, S = 2, P = 22, F = '"Inter","Segoe UI",Roboto,Arial,sans-serif';
+  const logo = await muatLogoRider();
+  const setoranRows = [["Modal (kembalian)", rp(d.modal)], ["QRIS", "- " + rp(d.qris)]];
+  if(d.esBatu) setoranRows.push(["Belanja es batu", "- " + rp(d.esBatu)]);
+  setoranRows.push([d.ambilKomisi === "Bulanan" ? "Komisi + insentif (akhir bulan)" : "Komisi + insentif", d.ambilKomisi === "Bulanan" ? rp(d.komisiPlusOps) : "- " + rp(d.komisiPlusOps)]);
+  const H = 104 + 22 + 30 + r.items.length * 40 + 16 + 30 + 3 * 26 + 18 + 30 + setoranRows.length * 26 + 16 + 64 + 22;
+  const c = document.createElement("canvas"); c.width = W * S; c.height = H * S;
+  const x = c.getContext("2d"); x.scale(S, S);
+  x.fillStyle = "#F6F3EC"; x.fillRect(0, 0, W, H);
+  x.fillStyle = "#1F6F50"; x.fillRect(0, 0, W, 104);
+  let tx = P;
+  if(logo){ const lh = 52, lw = logo.width * lh / logo.height; x.drawImage(logo, P, 26, lw, lh); tx = P + lw + 14; }
+  x.fillStyle = "#fff";
+  x.font = `600 11px ${F}`; x.fillText("LAPORAN JUALAN", tx, 40);
+  x.font = `700 22px ${F}`; x.fillText(d.rider, tx, 66);
+  x.font = `400 13px ${F}`; x.fillText(r.tgl, tx, 86);
+  const kanan = (t, yy) => { x.textAlign = "right"; x.fillText(t, W - P, yy); x.textAlign = "left"; };
+  const judul = (t, yy) => { x.fillStyle = "#154D37"; x.font = `700 12px ${F}`; x.fillText(t, P, yy); x.fillStyle = "#D9D3C3"; x.fillRect(P, yy + 8, W - P * 2, 1); };
+  let y = 104 + 22;
+  judul("MENU", y + 4); y += 30;
+  r.items.forEach(i => {
+    x.fillStyle = "#22261F"; x.font = `600 15px ${F}`; x.fillText(i.menu, P, y + 4);
+    x.font = `700 15px ${F}`; kanan(`${i.terjual} terjual`, y + 4);
+    const pg = [i.pecah ? `pecah ${i.pecah}` : "", i.gratis ? `gratis ${i.gratis}` : ""].filter(Boolean).join(" · ");
+    x.fillStyle = "#5B5F52"; x.font = `400 12.5px ${F}`; x.fillText(`Sisa ${i.sisa} ${i.satuan}` + (pg ? ` · ${pg}` : ""), P, y + 22);
+    y += 40;
+  });
+  y += 16; judul("TOTAL", y); y += 30;
+  [["Terjual", `${d.jumlahCup || 0} cup` + (d.jumlahCookies ? ` + ${d.jumlahCookies} cookies` : "")],
+   ["Sisa", `${r.sisaCup} cup` + (r.sisaPcs ? ` + ${r.sisaPcs} cookies` : "")],
+   ["Total penjualan", rp(d.grandTotal)]].forEach(([a, v]) => {
+    x.fillStyle = "#22261F"; x.font = `500 14px ${F}`; x.fillText(a, P, y); x.font = `700 14px ${F}`; kanan(v, y); y += 26;
+  });
+  y += 18; judul("SETORAN", y); y += 30;
+  setoranRows.forEach(([a, v]) => {
+    x.fillStyle = "#22261F"; x.font = `500 14px ${F}`; x.fillText(a, P, y); x.font = `700 14px ${F}`; kanan(v, y); y += 26;
+  });
+  y += 4;
+  x.fillStyle = "#1F6F50"; x.beginPath();
+  if(x.roundRect) x.roundRect(P, y, W - P * 2, 56, 12); else x.rect(P, y, W - P * 2, 56);
+  x.fill();
+  x.fillStyle = "#fff"; x.font = `600 13px ${F}`; x.fillText("Setoran cash", P + 14, y + 22);
+  x.font = `700 20px ${F}`; x.fillText(rp(d.setoranCash), P + 14, y + 46);
+  return await new Promise(res => c.toBlob(res, "image/png"));
+}
+$("shareWaBtn").addEventListener("click", async () => {
+  const d = reportSnapshotTerakhir; if(!d) return;
+  const msg = $("shareWaMsg"); msg.textContent = ""; msg.className = "status";
+  const teks = teksLaporanWa(d);
+  const btn = $("shareWaBtn"); btn.disabled = true;
+  try{
+    const blob = await gambarLaporanWa(d);
+    const nama = `laporan-${String(d.rider).replace(/\s+/g, "-").toLowerCase()}-${d.tanggal}.png`;
+    const file = new File([blob], nama, { type: "image/png" });
+    if(navigator.canShare && navigator.canShare({ files: [file] })){
+      try{ await navigator.share({ files: [file], text: teks }); }
+      catch(e){ if(!(e && e.name === "AbortError")) throw e; }
+      return;
+    }
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = nama;
+    document.body.appendChild(a); a.click(); a.remove();
+    msg.textContent = "Gambar sudah diunduh. Lampirkan gambarnya di WhatsApp.";
+    window.open("https://wa.me/?text=" + encodeURIComponent(teks), "_blank");
+  }catch(e){
+    window.open("https://wa.me/?text=" + encodeURIComponent(teks), "_blank");
+  }finally{ btn.disabled = false; }
+});
 
 $("backToEntryBtn").addEventListener("click", () => {
   showScreen(reportKembaliKe);
