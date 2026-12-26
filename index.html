@@ -341,6 +341,16 @@
     </div>
 
     <div id="entryContentWrap" style="display:none;">
+      <details class="card" id="kodeSurveiCard" style="padding:12px 16px;">
+        <summary style="cursor:pointer; font-weight:700; font-size:15px; color:var(--emerald-dark);">🎁 Cek Kode Hadiah Survei</summary>
+        <label for="kodeSurveiInput">Ketik / tempel kode dari pembeli</label>
+        <div style="display:flex; gap:8px;">
+          <input type="text" id="kodeSurveiInput" placeholder="JD-XXXXX" autocapitalize="characters" autocomplete="off" style="flex:1; text-transform:uppercase; font-size:17px; letter-spacing:1px;">
+          <button class="secondary" id="tempelKodeBtn" type="button" style="width:auto; padding:0 14px; margin:0;">Tempel</button>
+        </div>
+        <button class="primary" id="cekKodeBtn" type="button" style="margin-top:10px;">Cek Kode</button>
+        <div id="kodeSurveiHasil"></div>
+      </details>
       <p class="sync-status" id="syncStatus" style="text-align:center; margin:0 0 12px;">
         Tap +/− tersimpan di HP dulu — tekan "Tutup Hari Ini" utk kirim ke Sheet
       </p>
@@ -556,7 +566,7 @@
 <script>
 // ================== KONFIGURASI ==================
 const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbys_3TssKzKvycmsQqI8MHg12aqUnFUpuTl8ZACXAyUrK5mnWNsaC1bmbMd1Tt8GhTl/exec";
-const APP_VERSION = "2026-12-21-gaji-bulanan-wa-v13"; // ganti tiap update, buat cek device mana yg belum update
+const APP_VERSION = "2026-12-26-kode-survei-v14"; // ganti tiap update, buat cek device mana yg belum update
 document.getElementById("appVersionLabel").textContent = APP_VERSION;
 // ==================================================
 
@@ -599,6 +609,53 @@ $("editDataBtn").addEventListener("click", () => {
   applyLockState(false);
   saveDraft($("riderInput").value.trim(), $("tanggalInput").value);
   setSyncStatus("Mode edit aktif — ubah lalu tekan \"Tutup Hari Ini\" lagi", "");
+});
+
+// ---------- Cek & klaim kode hadiah survei (Jeda Survei) ----------
+function kotakKodeSurvei(info, pesan){
+  const warna = { "Belum diklaim": ["#E7F3EC", "#154D37", "✅ KODE BISA DIPAKAI"], "Sudah diklaim": ["#FDECEC", "#B42318", "⛔ SUDAH DIPAKAI"], "Kedaluwarsa": ["#FFF4E5", "#9A5B00", "⌛ KODE KEDALUWARSA"] }[info.status] || ["#eee", "#333", info.status];
+  const tgl = t => t ? new Date(t.replace(" ", "T") + (t.length <= 10 ? "T00:00:00" : "")).toLocaleDateString("id-ID", { day:"numeric", month:"short", year:"numeric" }) : "";
+  return `<div style="margin-top:12px; padding:14px; border-radius:12px; background:${warna[0]}; border:1.5px solid ${warna[1]};">
+    <div style="font-weight:800; font-size:16px; color:${warna[1]};">${warna[2]}</div>
+    <div style="font-size:20px; font-weight:800; letter-spacing:2px; margin:6px 0;">${escHtml(info.kode)}</div>
+    ${info.hadiah ? `<div style="font-size:15px; font-weight:700;">🎁 ${escHtml(info.hadiah)}</div>` : ""}
+    <div style="font-size:12.5px; color:var(--ink-soft); margin-top:6px; line-height:1.5;">
+      ${escHtml(info.judul)}<br>WA: ${escHtml(info.wa)}${info.berlakuSampai ? " · berlaku s/d " + tgl(info.berlakuSampai) : ""}
+      ${info.status === "Sudah diklaim" ? `<br><b>Dipakai: ${escHtml(info.waktuKlaim)} oleh ${escHtml(info.riderKlaim)}</b>` : ""}
+    </div>
+    ${pesan ? `<div style="margin-top:8px; font-weight:700; color:${warna[1]};">${escHtml(pesan)}</div>` : ""}
+    ${info.status === "Belum diklaim" ? `<button class="primary" id="klaimKodeBtn" type="button" style="margin-top:12px;">Tandai Sudah Diklaim</button>` : ""}
+  </div>`;
+}
+function escHtml(v){ return String(v == null ? "" : v).replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c])); }
+async function cekKodeSurvei(){
+  const kode = $("kodeSurveiInput").value.trim(), out = $("kodeSurveiHasil");
+  if(!kode){ out.innerHTML = '<p class="status err">Ketik kodenya dulu</p>'; return; }
+  out.innerHTML = '<p class="status">Mengecek…</p>';
+  try{
+    const res = await fetch(SCRIPT_URL + "?action=cekKodeSurvei&kode=" + encodeURIComponent(kode));
+    const d = await res.json();
+    if(d.status !== "ok") throw new Error(d.message || "Gagal");
+    if(!d.ditemukan){ out.innerHTML = '<div style="margin-top:12px; padding:14px; border-radius:12px; background:#FDECEC; border:1.5px solid #B42318; color:#B42318; font-weight:800;">❌ KODE TIDAK DITEMUKAN<div style="font-weight:500; font-size:13px; margin-top:4px; color:var(--ink);">Cek lagi ketikannya. Kalau tetap tidak ada, jangan diberi gratis.</div></div>'; return; }
+    out.innerHTML = kotakKodeSurvei(d.kodeInfo);
+    const btn = $("klaimKodeBtn");
+    if(btn) btn.addEventListener("click", async () => {
+      const rider = $("riderInput").value.trim();
+      if(!confirm("Berikan hadiah & tandai kode " + d.kodeInfo.kode + " sudah diklaim?")) return;
+      btn.disabled = true; btn.textContent = "Menyimpan…";
+      try{
+        const r = await sendToServer({ action: "klaimKodeSurvei", kode: d.kodeInfo.kode, rider });
+        out.innerHTML = kotakKodeSurvei(r.kodeInfo, "Berhasil! Berikan hadiahnya ke pembeli.");
+        $("kodeSurveiInput").value = "";
+      }catch(e){ out.innerHTML = kotakKodeSurvei(d.kodeInfo) + `<p class="status err">${escHtml(e.message)}</p>`; }
+    });
+  }catch(e){ out.innerHTML = `<p class="status err">Gagal cek kode: ${escHtml(e.message)}. Cek sinyal lalu coba lagi.</p>`; }
+}
+$("cekKodeBtn").addEventListener("click", cekKodeSurvei);
+$("kodeSurveiInput").addEventListener("keydown", e => { if(e.key === "Enter") cekKodeSurvei(); });
+$("tempelKodeBtn").addEventListener("click", async () => {
+  try{ const t = await navigator.clipboard.readText(); if(t){ $("kodeSurveiInput").value = t.trim(); cekKodeSurvei(); } }
+  catch(e){ $("kodeSurveiInput").focus(); }
 });
 
 // ---------- Tab switching ----------

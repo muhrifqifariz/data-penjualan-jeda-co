@@ -2350,6 +2350,11 @@ function doGet(e) {
   if (action === "getHutangTerbuka") return handleGetHutangTerbuka(ss);
   if (action === "getProdukDibuang") return handleGetProdukDibuang(ss);
   if (action === "getCekSetoran") return handleGetCekSetoran(ss, e.parameter);
+  // ---- Jeda Survei ----
+  if (action === "getSurveiForm") return handleGetSurveiForm(ss, e.parameter);
+  if (action === "cekKodeSurvei") return handleCekKodeSurvei(ss, e.parameter);
+  if (action === "listSurveiForm") return handleListSurveiForm(ss, e.parameter);
+  if (action === "getSurveiHasil") return handleGetSurveiHasil(ss, e.parameter);
   if (action === "getOwnerInit") return handleGetOwnerInit(ss);
   if (action === "listTransaksiOwner") return handleListTransaksiOwner(ss);
   if (action === "getOutstandingOwner") return handleOutstandingOwner(ss);
@@ -5306,6 +5311,10 @@ function doPost(e) {
     if (data.action === "hapusProdukDibuang") return handleHapusProdukDibuang(ss, data);
     if (data.action === "simpanCekSetoran") return handleSimpanCekSetoran(ss, data);
     if (data.action === "selesaikanCekSetoran") return handleSelesaikanCekSetoran(ss, data);
+    // ---- Jeda Survei ----
+    if (data.action === "kirimSurvei") return handleKirimSurvei(ss, data);
+    if (data.action === "klaimKodeSurvei") return handleKlaimKodeSurvei(ss, data);
+    if (data.action === "simpanSurveiForm") return handleSimpanSurveiForm(ss, data);
     if (data.action === "gantiRiderGerobak") return rptGantiRiderGerobak(ss, data);
     if (data.action === "kosongkanGerobak") return rptKosongkanGerobak(ss, data);
     if (data.action === "lunasiDp") return handleLunasiDp(ss, data);
@@ -7790,4 +7799,247 @@ function handleSelesaikanCekSetoran(ss, data) {
   } finally {
     lock.releaseLock();
   }
+}
+
+
+// =====================================================================
+// JEDA SURVEI -- kuesioner pelanggan + kode unik klaim gratis
+// Sheet "Survei Form"   : 1 baris per form (pertanyaan disimpan JSON)
+// Sheet "Survei Jawaban": 1 baris per responden (upsert per baris, tidak
+//                         pernah bulk-rewrite). Kode diklaim lewat Jeda Rider.
+// Anti isi 2x per form: 1 nomor WhatsApp = 1 kode, 1 HP (ID perangkat) = 1 kode.
+// =====================================================================
+const SHEET_SURVEI_FORM = "Survei Form";
+const SHEET_SURVEI_JAWAB = "Survei Jawaban";
+const SURVEI_FORM_KOLOM = ["ID Form", "Judul", "Deskripsi", "Pertanyaan (JSON)", "Hadiah", "Pesan Terima Kasih",
+  "Kuota Responden", "Kode Berlaku (hari)", "Aktif", "Dibuat", "Diubah"];
+const SURVEI_JAWAB_KOLOM = ["Waktu", "ID Form", "Kode", "No WhatsApp", "ID Perangkat", "Jawaban (JSON)",
+  "Berlaku Sampai", "Status Klaim", "Waktu Klaim", "Rider Klaim", "Ringkasan Jawaban"];
+const SURVEI_HURUF = "ACDEFGHJKMNPQRTUVWXY34679"; // tanpa huruf/angka yg mirip (0/O, 1/I/L, 2/Z, 5/S, 8/B)
+
+function pastikanSheetSurvei(ss) {
+  const buat = (nama, kolom, catatan, teksKolom) => {
+    let sh = ss.getSheetByName(nama);
+    if (sh) return sh;
+    sh = ss.insertSheet(nama);
+    sh.getRange(1, 1, 1, kolom.length).setValues([kolom])
+      .setFontWeight("bold").setBackground("#4E6119").setFontColor("#FFFFFF");
+    sh.setFrozenRows(1);
+    teksKolom.forEach(c => sh.getRange(2, c, sh.getMaxRows() - 1, 1).setNumberFormat("@"));
+    sh.getRange(1, kolom.length + 2).setValue(catatan);
+    return sh;
+  };
+  const f = buat(SHEET_SURVEI_FORM, SURVEI_FORM_KOLOM, "Daftar form survei Jeda Survei. Diubah lewat app Jeda Survei (PIN owner).", [1]);
+  const j = buat(SHEET_SURVEI_JAWAB, SURVEI_JAWAB_KOLOM, "Jawaban survei. Kolom Status Klaim diisi Jeda Rider saat pelanggan menukar kode.", [2, 3, 4, 7]);
+  return { f, j };
+}
+function bacaSurveiForm(ss) {
+  const sh = ss.getSheetByName(SHEET_SURVEI_FORM);
+  const last = sh ? findLastDataRow(sh, 1) : 1;
+  if (last < 2) return [];
+  return sh.getRange(2, 1, last - 1, SURVEI_FORM_KOLOM.length).getValues().map((r, i) => {
+    let pertanyaan = [];
+    try { pertanyaan = JSON.parse(r[3] || "[]"); } catch (e) {}
+    return { baris: i + 2, id: String(r[0] || "").trim(), judul: String(r[1] || ""), deskripsi: String(r[2] || ""), pertanyaan,
+      hadiah: String(r[4] || ""), pesan: String(r[5] || ""), kuota: Number(r[6]) || 0, berlakuHari: Number(r[7]) || 0,
+      aktif: r[8] === true || String(r[8]).toUpperCase() === "TRUE" || r[8] === "Ya", dibuat: r[9], diubah: r[10] };
+  }).filter(x => x.id);
+}
+function bacaSurveiJawab(ss) {
+  const sh = ss.getSheetByName(SHEET_SURVEI_JAWAB);
+  const last = sh ? findLastDataRow(sh, 1) : 1;
+  if (last < 2) return [];
+  const tz = Session.getScriptTimeZone();
+  return sh.getRange(2, 1, last - 1, SURVEI_JAWAB_KOLOM.length).getValues().map((r, i) => ({
+    baris: i + 2, waktu: r[0] instanceof Date ? Utilities.formatDate(r[0], tz, "yyyy-MM-dd HH:mm") : String(r[0] || ""),
+    formId: String(r[1] || "").trim(), kode: String(r[2] || "").trim(), wa: String(r[3] || "").trim(), device: String(r[4] || "").trim(),
+    jawabanJson: r[5], berlakuSampai: normTglStr(r[6]), status: String(r[7] || "Belum diklaim"),
+    waktuKlaim: r[8] instanceof Date ? Utilities.formatDate(r[8], tz, "yyyy-MM-dd HH:mm") : String(r[8] || ""), riderKlaim: String(r[9] || "")
+  })).filter(x => x.kode);
+}
+function normWaSurvei(wa) {
+  let d = String(wa || "").replace(/\D/g, "");
+  if (d.indexOf("0") === 0) d = "62" + d.slice(1);
+  else if (d.indexOf("8") === 0) d = "62" + d;
+  return /^628\d{7,11}$/.test(d) ? d : "";
+}
+function normKodeSurvei(k) {
+  let d = String(k || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (d.indexOf("JD") === 0 && d.length > 5) d = d.slice(2);
+  return d;
+}
+function samarkanWa(wa) { return wa ? wa.slice(0, 5) + "****" + wa.slice(-3) : ""; }
+function formPublik(f) {
+  return { id: f.id, judul: f.judul, deskripsi: f.deskripsi, pertanyaan: f.pertanyaan, hadiah: f.hadiah, pesan: f.pesan, berlakuHari: f.berlakuHari };
+}
+
+// ---- Publik: ambil form utk responden ----
+function handleGetSurveiForm(ss, p) {
+  const f = bacaSurveiForm(ss).filter(x => x.id === String(p.id || "").trim())[0];
+  if (!f) return jsonError("Survei tidak ditemukan.");
+  if (!f.aktif) return jsonError("Survei ini sudah ditutup. Terima kasih kak!");
+  const jaw = bacaSurveiJawab(ss).filter(j => j.formId === f.id);
+  if (f.kuota > 0 && jaw.length >= f.kuota) return jsonError("Kuota survei ini sudah penuh. Terima kasih kak!");
+  const dev = String(p.device || "").trim();
+  const punyaku = dev ? jaw.filter(j => j.device === dev)[0] : null;
+  return jsonOkData({ form: formPublik(f), sudahIsi: punyaku ? { kode: punyaku.kode, berlakuSampai: punyaku.berlakuSampai, statusKlaim: punyaku.status } : null });
+}
+
+// ---- Publik: kirim jawaban -> dapat kode unik ----
+function handleKirimSurvei(ss, data) {
+  pastikanSheetSurvei(ss);
+  const f = bacaSurveiForm(ss).filter(x => x.id === String(data.formId || "").trim())[0];
+  if (!f) return jsonError("Survei tidak ditemukan.");
+  if (!f.aktif) return jsonError("Survei ini sudah ditutup.");
+  const wa = normWaSurvei(data.wa);
+  if (!wa) return jsonError("Nomor WhatsApp belum benar. Contoh: 0812xxxxxxx");
+  const device = String(data.device || "").trim().slice(0, 64);
+  const jawaban = data.jawaban && typeof data.jawaban === "object" ? data.jawaban : {};
+  // cek wajib diisi
+  for (const q of f.pertanyaan) {
+    if (!q.wajib) continue;
+    const v = jawaban[q.id];
+    if (v === undefined || v === null || (Array.isArray(v) ? v.length === 0 : String(v).trim() === ""))
+      return jsonError("Pertanyaan \"" + q.teks + "\" wajib diisi.");
+  }
+  const semua = bacaSurveiJawab(ss);
+  const jawForm = semua.filter(j => j.formId === f.id);
+  const sudahHp = device ? jawForm.filter(j => j.device === device)[0] : null;
+  if (sudahHp) return jsonOkData({ kode: sudahHp.kode, berlakuSampai: sudahHp.berlakuSampai, sudahIsi: true, hadiah: f.hadiah, pesan: f.pesan });
+  if (jawForm.some(j => j.wa === wa)) return jsonError("Nomor WhatsApp ini sudah pernah mengisi survei ini. Satu nomor hanya bisa isi 1 kali ya kak.");
+  if (f.kuota > 0 && jawForm.length >= f.kuota) return jsonError("Maaf kak, kuota survei ini sudah penuh.");
+  const ada = {}; semua.forEach(j => ada[normKodeSurvei(j.kode)] = 1);
+  let inti = "";
+  for (let t = 0; t < 50 && (!inti || ada[inti]); t++) {
+    inti = ""; for (let i = 0; i < 5; i++) inti += SURVEI_HURUF.charAt(Math.floor(Math.random() * SURVEI_HURUF.length));
+  }
+  const kode = "JD-" + inti;
+  const tz = Session.getScriptTimeZone(), now = new Date();
+  const berlakuSampai = f.berlakuHari > 0 ? Utilities.formatDate(new Date(now.getTime() + f.berlakuHari * 86400000), tz, "yyyy-MM-dd") : "";
+  const ringkas = f.pertanyaan.map(q => {
+    const v = jawaban[q.id]; if (v === undefined || v === "" || (Array.isArray(v) && !v.length)) return "";
+    return q.teks + ": " + (Array.isArray(v) ? v.join(", ") : String(v));
+  }).filter(Boolean).join(" | ");
+  const sh = ss.getSheetByName(SHEET_SURVEI_JAWAB);
+  const row = findLastDataRow(sh, 1) + 1;
+  sh.getRange(row, 1, 1, SURVEI_JAWAB_KOLOM.length).setValues([[now, f.id, kode, wa, device, JSON.stringify(jawaban), berlakuSampai, "Belum diklaim", "", "", ringkas.slice(0, 45000)]]);
+  return jsonOkData({ kode, berlakuSampai, sudahIsi: false, hadiah: f.hadiah, pesan: f.pesan });
+}
+
+// ---- Jeda Rider: cek kode ----
+function infoKodeSurvei(ss, kode) {
+  const k = normKodeSurvei(kode);
+  if (k.length < 4) return null;
+  const j = bacaSurveiJawab(ss).filter(x => normKodeSurvei(x.kode) === k)[0];
+  if (!j) return null;
+  const f = bacaSurveiForm(ss).filter(x => x.id === j.formId)[0] || {};
+  const today = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd");
+  let status = j.status === "Sudah diklaim" ? "Sudah diklaim" : (j.berlakuSampai && j.berlakuSampai < today ? "Kedaluwarsa" : "Belum diklaim");
+  return { j, info: { kode: j.kode, status, judul: f.judul || j.formId, hadiah: f.hadiah || "", berlakuSampai: j.berlakuSampai,
+    waktuIsi: j.waktu, waktuKlaim: j.waktuKlaim, riderKlaim: j.riderKlaim, wa: samarkanWa(j.wa) } };
+}
+function handleCekKodeSurvei(ss, p) {
+  const r = infoKodeSurvei(ss, p.kode);
+  return jsonOkData(r ? { ditemukan: true, kodeInfo: r.info } : { ditemukan: false });
+}
+function handleKlaimKodeSurvei(ss, data) {
+  const rider = String(data.rider || "").trim();
+  if (!rider) return jsonError("Pilih nama rider dulu.");
+  const r = infoKodeSurvei(ss, data.kode);
+  if (!r) return jsonError("Kode tidak ditemukan.");
+  if (r.info.status === "Sudah diklaim") return jsonError("Kode ini SUDAH diklaim (" + r.info.waktuKlaim + ", " + r.info.riderKlaim + "). Jangan diberi gratis lagi.");
+  if (r.info.status === "Kedaluwarsa") return jsonError("Kode ini sudah lewat masa berlaku (" + r.info.berlakuSampai + ").");
+  const sh = ss.getSheetByName(SHEET_SURVEI_JAWAB);
+  const now = new Date();
+  sh.getRange(r.j.baris, 8, 1, 3).setValues([["Sudah diklaim", now, rider]]);
+  catatRiwayat(ss, "klaimKodeSurvei", "Jeda Rider", rider, Utilities.formatDate(now, Session.getScriptTimeZone(), "yyyy-MM-dd"), "", "klaim kode survei " + r.info.kode, "Belum diklaim", "Sudah diklaim");
+  return jsonOkData({ kodeInfo: Object.assign(r.info, { status: "Sudah diklaim", waktuKlaim: Utilities.formatDate(now, Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm"), riderKlaim: rider }) });
+}
+
+// ---- Jeda Survei (PIN owner): kelola form & lihat hasil ----
+function handleListSurveiForm(ss, p) {
+  if (!checkPin(ss, p.pin)) return jsonError("PIN salah");
+  const jaw = bacaSurveiJawab(ss);
+  const forms = bacaSurveiForm(ss).map(f => {
+    const j = jaw.filter(x => x.formId === f.id);
+    return Object.assign(formPublik(f), { kuota: f.kuota, aktif: f.aktif, jumlahJawaban: j.length, jumlahKlaim: j.filter(x => x.status === "Sudah diklaim").length });
+  });
+  return jsonOkData({ forms });
+}
+function handleSimpanSurveiForm(ss, data) {
+  if (!checkPin(ss, data.pin)) return jsonError("PIN salah");
+  const sh = pastikanSheetSurvei(ss).f;
+  const x = data.form || {};
+  const judul = String(x.judul || "").trim();
+  if (!judul) return jsonError("Judul form wajib diisi");
+  const pertanyaan = (Array.isArray(x.pertanyaan) ? x.pertanyaan : []).map((q, i) => ({
+    id: String(q.id || ("q" + (i + 1) + "_" + Utilities.getUuid().slice(0, 4))),
+    teks: String(q.teks || "").trim(),
+    tipe: ["pilihan", "centang", "singkat", "paragraf"].indexOf(q.tipe) >= 0 ? q.tipe : "pilihan",
+    opsi: (Array.isArray(q.opsi) ? q.opsi : []).map(o => String(o).trim()).filter(Boolean),
+    lainnya: !!q.lainnya, wajib: q.wajib !== false
+  })).filter(q => q.teks);
+  if (!pertanyaan.length) return jsonError("Minimal 1 pertanyaan");
+  const bad = pertanyaan.filter(q => (q.tipe === "pilihan" || q.tipe === "centang") && !q.opsi.length)[0];
+  if (bad) return jsonError("Pertanyaan \"" + bad.teks + "\" belum punya pilihan jawaban");
+  const forms = bacaSurveiForm(ss);
+  let id = String(x.id || "").trim();
+  const lama = id ? forms.filter(f => f.id === id)[0] : null;
+  if (id && !lama) return jsonError("Form tidak ditemukan");
+  if (!id) { do { id = "S" + Utilities.getUuid().replace(/-/g, "").slice(0, 7).toUpperCase(); } while (forms.some(f => f.id === id)); }
+  const now = new Date();
+  const baris = [id, judul, String(x.deskripsi || ""), JSON.stringify(pertanyaan), String(x.hadiah || ""), String(x.pesan || ""),
+    Math.max(0, Math.round(Number(x.kuota) || 0)), Math.max(0, Math.round(Number(x.berlakuHari) || 0)), x.aktif !== false,
+    lama ? lama.dibuat : now, now];
+  const row = lama ? lama.baris : findLastDataRow(sh, 1) + 1;
+  sh.getRange(row, 1, 1, SURVEI_FORM_KOLOM.length).setValues([baris]);
+  catatRiwayat(ss, "simpanSurveiForm", "Jeda Survei", "", "", "", (lama ? "ubah" : "buat") + " form " + id + " " + judul, "", "");
+  return jsonOkData({ id });
+}
+function handleGetSurveiHasil(ss, p) {
+  if (!checkPin(ss, p.pin)) return jsonError("PIN salah");
+  const id = String(p.id || "").trim();
+  const f = bacaSurveiForm(ss).filter(x => x.id === id)[0];
+  if (!f) return jsonError("Form tidak ditemukan");
+  const today = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd");
+  const rows = bacaSurveiJawab(ss).filter(j => j.formId === id).map(j => {
+    let jw = {}; try { jw = JSON.parse(j.jawabanJson || "{}"); } catch (e) {}
+    const status = j.status === "Sudah diklaim" ? j.status : (j.berlakuSampai && j.berlakuSampai < today ? "Kedaluwarsa" : "Belum diklaim");
+    return { waktu: j.waktu, kode: j.kode, wa: j.wa, status, waktuKlaim: j.waktuKlaim, riderKlaim: j.riderKlaim, berlakuSampai: j.berlakuSampai, jawaban: jw };
+  });
+  return jsonOkData({ form: Object.assign(formPublik(f), { kuota: f.kuota, aktif: f.aktif }), rows });
+}
+
+// Jalankan SEKALI dari editor Apps Script: buat sheet survei + form pertama
+// (pertanyaan survei pelanggan yg sudah disusun). Aman dijalankan ulang:
+// tidak membuat form dobel kalau judulnya sudah ada.
+function setupJedaSurvei() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  pastikanSheetSurvei(ss);
+  const JUDUL = "Survei Pelanggan Kopi Kelapa Jeda 🥥☕";
+  if (bacaSurveiForm(ss).some(f => f.judul === JUDUL)) return "Form sudah ada";
+  const q = (teks, tipe, opsi, lainnya, wajib) => ({ teks, tipe, opsi: opsi || [], lainnya: !!lainnya, wajib: wajib !== false });
+  const form = {
+    judul: JUDUL,
+    deskripsi: "Hai kak! Terima kasih sudah ngopi bareng Jeda 🙏\nBantu kami kenal kakak lebih dekat supaya rasa, menu, dan lokasi Jeda makin pas. Cuma ±1 menit.",
+    hadiah: "Gratis (ditentukan nanti)",
+    pesan: "Terima kasih kak! 🙏 Tunjukkan kode ini ke rider Jeda untuk klaim hadiahnya ya 🥥☕",
+    kuota: 0, berlakuHari: 14, aktif: false,
+    pertanyaan: [
+      q("Kamu beli Jeda di lokasi mana?", "pilihan", ["Cilebut", "Villa Bogor Indah 5 (VBI)", "Taman Heulang"], true),
+      q("Jenis kelamin", "pilihan", ["Perempuan", "Laki-laki"]),
+      q("Usia", "pilihan", ["Di bawah 18 tahun", "18–24 tahun", "25–34 tahun", "35–44 tahun", "45 tahun ke atas"]),
+      q("Kesibukan sehari-hari", "pilihan", ["Pelajar / mahasiswa", "Karyawan", "Wiraswasta", "Ibu rumah tangga"], true),
+      q("Biasanya beli Jeda di hari apa?", "pilihan", ["Hari kerja (Senin–Jumat)", "Akhir pekan (Sabtu–Minggu)", "Dua-duanya"]),
+      q("Biasanya beli Jeda jam berapa? (boleh pilih lebih dari satu)", "centang", ["Pagi (06.00–10.00)", "Siang (10.00–14.00)", "Sore (14.00–18.00)", "Malam (setelah 18.00)"]),
+      q("Menu Jeda favorit kamu? (boleh pilih lebih dari satu)", "centang", ["Coco Latte", "Coco Matcha", "Coco Choco", "Coco Bold", "Coco Americano", "Soft Cookies"]),
+      q("Apa yang paling penting buat kamu saat pilih minuman?", "pilihan", ["Rasanya enak", "Harganya terjangkau", "Bahannya lebih sehat, tidak terlalu manis", "Unik, beda dari yang lain", "Praktis, dekat dengan rutinitas"]),
+      q("Selain Jeda, biasanya beli kopi di mana?", "pilihan", ["Kopi Jago", "Kopi kekinian lain", "Kopi sachet / warung", "Hanya di Jeda"]),
+      q("Pernah beli Soft Cookies Jeda?", "pilihan", ["Beberapa kali", "Sekali", "Belum pernah"]),
+      q("Kalau jarang/belum beli cookies, kenapa? (boleh pilih lebih dari satu)", "centang", ["Sudah sering beli", "Cuma mau minuman", "Nggak tahu ada cookies", "Harga kurang pas", "Rasa kurang cocok"], true),
+      q("Ada saran buat Jeda? (opsional)", "paragraf", [], false, false)
+    ]
+  };
+  const res = JSON.parse(handleSimpanSurveiForm(ss, { pin: String(ss.getSheetByName(SHEET_ATURAN).getRange("B9").getValue()).trim(), form }).getContent());
+  return res;
 }
