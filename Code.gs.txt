@@ -7820,8 +7820,10 @@ const SURVEI_HURUF = "ACDEFGHJKMNPQRTUVWXY34679"; // tanpa huruf/angka yg mirip 
 function pastikanSheetSurvei(ss) {
   const buat = (nama, kolom, catatan, teksKolom) => {
     let sh = ss.getSheetByName(nama);
-    if (sh) return sh;
-    sh = ss.insertSheet(nama);
+    // Sheet sudah ada & header sudah terisi -> pakai. (Kalau insertSheet sempat
+    // time-out, sheet bisa terbuat tapi kosong -> header ditulis ulang di bawah.)
+    if (sh && String(sh.getRange(1, 1).getValue()).trim()) return sh;
+    if (!sh) sh = ss.insertSheet(nama);
     sh.getRange(1, 1, 1, kolom.length).setValues([kolom])
       .setFontWeight("bold").setBackground("#4E6119").setFontColor("#FFFFFF");
     sh.setFrozenRows(1);
