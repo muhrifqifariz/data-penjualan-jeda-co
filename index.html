@@ -370,7 +370,7 @@
           <span class="val"><span id="totalPcsCookies">0</span> pcs · <span id="totalRpCookies">Rp0</span></span>
         </div>
         <div class="receipt-line" id="pgSummaryLine" style="display:none">
-          <span>Pecah / Gratis <span style="font-weight:400">(tidak dibayar; gratis loyalty tetap dapat komisi)</span></span>
+          <span>Pecah / Gratis <span style="font-weight:400">(tidak dibayar; gratis tetap dapat komisi)</span></span>
           <span class="val" style="white-space:nowrap"><span id="totalPecah">0</span> pecah · <span id="totalGratis">0</span> gratis</span>
         </div>
         <div class="receipt-line total"><span>Grand Total</span><span class="val" id="totalRp">Rp0</span></div>
@@ -539,7 +539,7 @@
       <div class="report-row"><span>Jumlah Cookies</span><span class="rp" id="reportJumlahCookies">0</span></div>
       <div class="report-row"><span>Sisa Minuman (belum terjual)</span><span class="rp" id="reportSisaCup">0 cup</span></div>
       <div class="report-row"><span>Sisa Cookies (belum terjual)</span><span class="rp" id="reportSisaCookies">0 pcs</span></div>
-      <div class="report-row" id="reportPgRow" style="display:none"><span>Pecah · Gratis (loyalty)<br><small style="color:var(--ink-soft)">tidak dibayar; gratis tetap dapat komisi</small></span><span class="rp" id="reportPecahGratis" style="white-space:nowrap">0 · 0</span></div>
+      <div class="report-row" id="reportPgRow" style="display:none"><span>Pecah · Gratis<br><small style="color:var(--ink-soft)">tidak dibayar; gratis tetap dapat komisi</small></span><span class="rp" id="reportPecahGratis" style="white-space:nowrap">0 · 0</span></div>
       <div class="report-row"><span>Total Minuman</span><span class="rp" id="reportRpMinuman">Rp0</span></div>
       <div class="report-row"><span>Total Cookies</span><span class="rp" id="reportRpCookies">Rp0</span></div>
       <div class="report-row total"><span>Grand Total</span><span class="rp" id="reportGrandTotal">Rp0</span></div>
@@ -566,7 +566,7 @@
 <script>
 // ================== KONFIGURASI ==================
 const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbys_3TssKzKvycmsQqI8MHg12aqUnFUpuTl8ZACXAyUrK5mnWNsaC1bmbMd1Tt8GhTl/exec";
-const APP_VERSION = "2026-12-26-kode-survei-v14"; // ganti tiap update, buat cek device mana yg belum update
+const APP_VERSION = "2026-12-26-gratis-umum-v15"; // ganti tiap update, buat cek device mana yg belum update
 document.getElementById("appVersionLabel").textContent = APP_VERSION;
 // ==================================================
 
@@ -888,7 +888,7 @@ function renderOwnerBackdateForm(existingItems, modal, qris, esBatu){
           </div>
           <div class="row2">
             <div><label style="font-size:11px;">Pecah</label><input type="number" class="pecah" value="${pecah}" placeholder="0" min="0"></div>
-            <div><label style="font-size:11px;">Gratis (loyalty)</label><input type="number" class="gratis" value="${gratis}" placeholder="0" min="0"></div>
+            <div><label style="font-size:11px;">Gratis</label><input type="number" class="gratis" value="${gratis}" placeholder="0" min="0"></div>
           </div>
           <div class="bdSisa" style="font-size:12.5px; font-weight:600; margin-top:6px;"></div>
         </div>`;
@@ -1214,7 +1214,7 @@ function renderEntryForm(){
               <div class="stepper"><button type="button" class="step-btn minus" data-pg="pecah">−</button><input type="number" class="pecah" inputmode="numeric" placeholder="0" min="0"><button type="button" class="step-btn plus" data-pg="pecah">+</button></div>
             </div>
             <div class="pg-row">
-              <div><div class="lbl">Gratis (loyalty)</div><div class="hint">Beli 7 gratis 1 — wajib bawa kartu loyalty</div></div>
+              <div><div class="lbl">Gratis</div><div class="hint">Dari kartu loyalty: kartunya wajib ada. Dari survei: cek kodenya dulu.</div></div>
               <div class="stepper"><button type="button" class="step-btn minus" data-pg="gratis">−</button><input type="number" class="gratis" inputmode="numeric" placeholder="0" min="0"><button type="button" class="step-btn plus" data-pg="gratis">+</button></div>
             </div>
           </div>
@@ -1309,7 +1309,7 @@ function updateGrandTotal(){
   rpCookiesTotal = rpCookies;
   grandTotalRp = rpMinuman + rpCookies;
   $("totalRp").textContent = formatRupiah(grandTotalRp);
-  // Gratis loyalty ikut dihitung komisi (pecah tidak)
+  // Gratis (loyalty, survei, dll) ikut dihitung komisi (pecah tidak)
   renderKomisiCard(cupMinuman + cupGratis, pcsCookies + pcsGratis);
 }
 
@@ -1428,8 +1428,8 @@ $("submitBtn").addEventListener("click", async () => {
   const totP = items.reduce((x, it) => x + it.pecah, 0), totG = items.reduce((x, it) => x + it.gratis, 0);
   if((totP || totG) && !confirm("Konfirmasi sebelum kirim:\n" +
       (totP ? "• " + totP + " pecah → cup pecah WAJIB dibawa pulang beserta isinya.\n" : "") +
-      (totG ? "• " + totG + " gratis → kartu loyalty WAJIB dibawa/diserahkan.\n" : "") +
-      "\nPecah & gratis tidak dibayar. Gratis loyalty tetap dihitung komisi, pecah tidak. Lanjut kirim?")) return;
+      (totG ? "• " + totG + " gratis → pastikan ada kartu loyalty, atau kode survei sudah ditandai diklaim.\n" : "") +
+      "\nPecah & gratis tidak dibayar. Gratis tetap dihitung komisi, pecah tidak. Lanjut kirim?")) return;
 
   localStorage.setItem("nama_rider", rider);
   const modal = parseRupiahInput($("modalInput"));
