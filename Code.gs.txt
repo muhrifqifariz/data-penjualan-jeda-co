@@ -5312,9 +5312,13 @@ function doPost(e) {
     if (data.action === "simpanCekSetoran") return handleSimpanCekSetoran(ss, data);
     if (data.action === "selesaikanCekSetoran") return handleSelesaikanCekSetoran(ss, data);
     // ---- Jeda Survei ----
-    if (data.action === "kirimSurvei") return handleKirimSurvei(ss, data);
-    if (data.action === "klaimKodeSurvei") return handleKlaimKodeSurvei(ss, data);
-    if (data.action === "simpanSurveiForm") return handleSimpanSurveiForm(ss, data);
+    // Semua yg menulis dikunci bergantian: 2 responden kirim bersamaan tidak
+    // boleh menimpa baris yg sama, dan hapus/klaim tidak boleh salah baris.
+    if (data.action === "kirimSurvei") return kunciSurvei(() => handleKirimSurvei(ss, data));
+    if (data.action === "klaimKodeSurvei") return kunciSurvei(() => handleKlaimKodeSurvei(ss, data));
+    if (data.action === "simpanSurveiForm") return kunciSurvei(() => handleSimpanSurveiForm(ss, data));
+    if (data.action === "hapusSurveiJawaban") return kunciSurvei(() => handleHapusSurveiJawaban(ss, data));
+    if (data.action === "simpanSurveiCatatan") return kunciSurvei(() => handleSimpanSurveiCatatan(ss, data));
     if (data.action === "gantiRiderGerobak") return rptGantiRiderGerobak(ss, data);
     if (data.action === "kosongkanGerobak") return rptKosongkanGerobak(ss, data);
     if (data.action === "lunasiDp") return handleLunasiDp(ss, data);
@@ -7811,6 +7815,8 @@ function handleSelesaikanCekSetoran(ss, data) {
 // =====================================================================
 const SHEET_SURVEI_FORM = "Survei Form";
 const SHEET_SURVEI_JAWAB = "Survei Jawaban";
+const SHEET_SURVEI_TERHAPUS = "Survei Jawaban Terhapus";
+const SURVEI_KOLOM_CATATAN = 12; // kolom L sheet Survei Form, tidak ikut ditulis saat form disimpan
 const SURVEI_FORM_KOLOM = ["ID Form", "Judul", "Deskripsi", "Pertanyaan (JSON)", "Hadiah", "Pesan Terima Kasih",
   "Kuota Responden", "Kode Berlaku (hari)", "Aktif", "Dibuat", "Diubah"];
 const SURVEI_JAWAB_KOLOM = ["Waktu", "ID Form", "Kode", "No WhatsApp", "ID Perangkat", "Jawaban (JSON)",
@@ -7834,6 +7840,18 @@ function pastikanSheetSurvei(ss) {
   const f = buat(SHEET_SURVEI_FORM, SURVEI_FORM_KOLOM, "Daftar form survei Jeda Survei. Diubah lewat app Jeda Survei (PIN owner).", [1]);
   const j = buat(SHEET_SURVEI_JAWAB, SURVEI_JAWAB_KOLOM, "Jawaban survei. Kolom Status Klaim diisi Jeda Rider saat pelanggan menukar kode.", [2, 3, 4, 7]);
   return { f, j };
+}
+function kunciSurvei(fn) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const hasil = fn();
+    SpreadsheetApp.flush(); // pastikan tertulis sebelum giliran berikutnya
+    return hasil;
+  } finally { lock.releaseLock(); }
+}
+function pastikanBarisSurvei(sh, row) {
+  if (row > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 500);
 }
 function bacaSurveiForm(ss) {
   const sh = ss.getSheetByName(SHEET_SURVEI_FORM);
@@ -7924,6 +7942,7 @@ function handleKirimSurvei(ss, data) {
   }).filter(Boolean).join(" | ");
   const sh = ss.getSheetByName(SHEET_SURVEI_JAWAB);
   const row = findLastDataRow(sh, 1) + 1;
+  pastikanBarisSurvei(sh, row);
   sh.getRange(row, 1, 1, SURVEI_JAWAB_KOLOM.length).setValues([[now, f.id, kode, wa, device, JSON.stringify(jawaban), berlakuSampai, "Belum diklaim", "", "", ringkas.slice(0, 45000)]]);
   return jsonOkData({ kode, berlakuSampai, sudahIsi: false, hadiah: f.hadiah, pesan: f.pesan });
 }
@@ -8009,7 +8028,47 @@ function handleGetSurveiHasil(ss, p) {
     const status = j.status === "Sudah diklaim" ? j.status : (j.berlakuSampai && j.berlakuSampai < today ? "Kedaluwarsa" : "Belum diklaim");
     return { waktu: j.waktu, kode: j.kode, wa: j.wa, status, waktuKlaim: j.waktuKlaim, riderKlaim: j.riderKlaim, berlakuSampai: j.berlakuSampai, jawaban: jw };
   });
-  return jsonOkData({ form: Object.assign(formPublik(f), { kuota: f.kuota, aktif: f.aktif }), rows });
+  let catatan = {};
+  try { catatan = JSON.parse(ss.getSheetByName(SHEET_SURVEI_FORM).getRange(f.baris, SURVEI_KOLOM_CATATAN).getValue() || "{}"); } catch (e) {}
+  return jsonOkData({ form: Object.assign(formPublik(f), { kuota: f.kuota, aktif: f.aktif }), rows, catatan, bisaHapus: true });
+}
+
+// Hapus 1 jawaban (mis. hasil uji coba) -> nomor WA & HP itu bisa isi lagi.
+// Baris disalin dulu ke "Survei Jawaban Terhapus" supaya bisa dikembalikan.
+function handleHapusSurveiJawaban(ss, data) {
+  if (!checkPin(ss, data.pin)) return jsonError("PIN salah");
+  const kode = normKodeSurvei(data.kode), formId = String(data.formId || "").trim();
+  const j = kode ? bacaSurveiJawab(ss).filter(x => x.formId === formId && normKodeSurvei(x.kode) === kode)[0] : null;
+  if (!j) return jsonError("Jawaban tidak ditemukan (mungkin sudah dihapus)");
+  const sh = ss.getSheetByName(SHEET_SURVEI_JAWAB), n = SURVEI_JAWAB_KOLOM.length;
+  let arsip = ss.getSheetByName(SHEET_SURVEI_TERHAPUS);
+  if (!arsip) arsip = ss.insertSheet(SHEET_SURVEI_TERHAPUS);
+  if (!String(arsip.getRange(1, 1).getValue()).trim()) {
+    arsip.getRange(1, 1, 1, n + 1).setValues([SURVEI_JAWAB_KOLOM.concat(["Waktu Dihapus"])])
+      .setFontWeight("bold").setBackground("#4E6119").setFontColor("#FFFFFF");
+    arsip.setFrozenRows(1);
+  }
+  const baris = sh.getRange(j.baris, 1, 1, n).getValues()[0];
+  const row = findLastDataRow(arsip, 1) + 1;
+  pastikanBarisSurvei(arsip, row);
+  arsip.getRange(row, 1, 1, n + 1).setValues([baris.concat([new Date()])]);
+  SpreadsheetApp.flush(); // salinan harus aman dulu, baru hapus aslinya
+  sh.deleteRow(j.baris);
+  catatRiwayat(ss, "hapusSurveiJawaban", "Jeda Survei", j.riderKlaim, "", "", "hapus jawaban survei " + j.kode, j.status, "Dihapus");
+  return jsonOkData({ terhapus: j.kode });
+}
+
+// Catatan dashboard per form (masalah, pertanyaan, tujuan, langkah berikutnya)
+function handleSimpanSurveiCatatan(ss, data) {
+  if (!checkPin(ss, data.pin)) return jsonError("PIN salah");
+  const f = bacaSurveiForm(ss).filter(x => x.id === String(data.id || "").trim())[0];
+  if (!f) return jsonError("Form tidak ditemukan");
+  const c = data.catatan || {}, bersih = {};
+  ["masalah", "pertanyaan", "tujuan", "langkah"].forEach(k => { bersih[k] = String(c[k] || "").trim().slice(0, 3000); });
+  const sh = ss.getSheetByName(SHEET_SURVEI_FORM);
+  if (!String(sh.getRange(1, SURVEI_KOLOM_CATATAN).getValue()).trim()) sh.getRange(1, SURVEI_KOLOM_CATATAN).setValue("Catatan Dashboard (JSON)").setFontWeight("bold").setBackground("#4E6119").setFontColor("#FFFFFF");
+  sh.getRange(f.baris, SURVEI_KOLOM_CATATAN).setValue(JSON.stringify(bersih));
+  return jsonOkData({ catatan: bersih });
 }
 
 // Jalankan SEKALI dari editor Apps Script: buat sheet survei + form pertama
