@@ -584,7 +584,7 @@
 <script>
 // ================== KONFIGURASI ==================
 const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbys_3TssKzKvycmsQqI8MHg12aqUnFUpuTl8ZACXAyUrK5mnWNsaC1bmbMd1Tt8GhTl/exec";
-const APP_VERSION = "2026-12-26-kupon-besok-v20"; // ganti tiap update, buat cek device mana yg belum update
+const APP_VERSION = "2026-12-26-kupon-besok-v21"; // ganti tiap update, buat cek device mana yg belum update
 document.getElementById("appVersionLabel").textContent = APP_VERSION;
 // ==================================================
 
@@ -632,6 +632,7 @@ $("editDataBtn").addEventListener("click", () => {
 // ---------- Cek & klaim kode hadiah survei (Jeda Survei) ----------
 function kotakKodeSurvei(info, pesan){
   const warna = { "Belum diklaim": ["#E7F3EC", "#154D37", "✅ KODE BISA DIPAKAI"], "Sudah diklaim": ["#FDECEC", "#B42318", "⛔ SUDAH DIPAKAI"], "Belum aktif": ["#FFF4E5", "#9A5B00", "⏳ BELUM BISA DIPAKAI"], "Kedaluwarsa": ["#FFF4E5", "#9A5B00", "⌛ KODE KEDALUWARSA"] }[info.status] || ["#eee", "#333", info.status];
+  if(pesan){ warna[0] = "#E7F3EC"; warna[1] = "#154D37"; warna[2] = "✅ BERHASIL DIKLAIM"; } // baru saja diklaim rider ini: hijau, bukan merah
   const tgl = t => t ? new Date(t.replace(" ", "T") + (t.length <= 10 ? "T00:00:00" : "")).toLocaleDateString("id-ID", { day:"numeric", month:"short", year:"numeric" }) : "";
   return `<div style="margin-top:12px; padding:14px; border-radius:12px; background:${warna[0]}; border:1.5px solid ${warna[1]};">
     <div style="font-weight:800; font-size:16px; color:${warna[1]};">${warna[2]}</div>

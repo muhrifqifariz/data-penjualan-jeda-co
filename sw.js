@@ -1,4 +1,4 @@
-const CACHE_NAME = "catatan-penjualan-v37";
+const CACHE_NAME = "catatan-penjualan-v38";
 const ASSETS = ["./index.html", "./manifest.json", "./icon-j-192.png", "./icon-buka-512.png", "./logo-j.png"];
 
 // Pasang versi baru: semua file diambil langsung dari server, bukan simpanan browser.
