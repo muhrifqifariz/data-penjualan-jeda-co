@@ -1,5 +1,5 @@
-const CACHE_NAME = "catatan-penjualan-v32";
-const ASSETS = ["./index.html", "./manifest.json", "./icon-192.png", "./icon-512.png", "./logo-header.png"];
+const CACHE_NAME = "catatan-penjualan-v33";
+const ASSETS = ["./index.html", "./manifest.json", "./icon-j-192.png", "./icon-opening-512.png", "./logo-j.png", "./logo-opening.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
