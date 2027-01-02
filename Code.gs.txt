@@ -1042,6 +1042,51 @@ function sinkronProcurementEsBatu(ss, rider, tanggal, nominal) {
   invalidateProcurementCache();
 }
 
+// =====================================================================
+// ONGKIR TRANSAKSI GRATIS (Jeda Owner)
+// Produk gratis = tidak ada uang masuk, jadi ongkirnya ditanggung Jeda.
+// Dicatat HANYA di Procurement (Transport/Ongkir, Operating Expense) dgn ID
+// tetap "ongkir:<ID Transaksi>" -> 1 transaksi = 1 baris, tidak bisa dobel.
+// Edit transaksi = update baris yg sama; nominal 0 / transaksi dihapus /
+// tidak jadi gratis = baris itu dihapus. Inquiry membaca dari baris ini.
+// =====================================================================
+const PREFIX_ONGKIR_GRATIS = "ongkir:";
+function sinkronOngkirGratis(ss, t) {
+  const sh = ss.getSheetByName(SHEET_PROCUREMENT);
+  if (!sh) return 0;
+  const nominal = Math.max(0, Number(t.nominal) || 0);
+  const idBaris = PREFIX_ONGKIR_GRATIS + t.transaksiId;
+  const last = lastRowProcurement(sh);
+  const ids = last > 1 ? sh.getRange(2, 12, last - 1, 1).getValues() : [];
+  let row = -1;
+  ids.forEach((r, i) => { if (String(r[0]) === idBaris) row = i + 2; });
+  if (!(nominal > 0)) {
+    if (row > 0) { sh.deleteRow(row); invalidateProcurementCache(); }
+    return 0;
+  }
+  const nama = "Ongkir produk gratis" + (t.customer ? " - " + t.customer : "");
+  if (row > 0) {
+    // Hanya nama & nominal; kolom lain (mis. tanggal yg sudah dikoreksi owner) dibiarkan
+    sh.getRange(row, 3).setValue(nama);
+    sh.getRange(row, 6).setValue(nominal);
+  } else {
+    sh.getRange(last + 1, 1, 1, 14).setValues([[new Date(), t.tanggal, nama, "Transport/Ongkir", "Operating Expense",
+      nominal, 1, "trip", 1, "trip", "", idBaris, "Lunas", "Otomatis dari Jeda Owner: ongkir transaksi gratis (" + (t.alasan || "Lainnya") + "), ditanggung Jeda"]]);
+  }
+  invalidateProcurementCache();
+  return nominal;
+}
+// { idTransaksi: nominal ongkir yg ditanggung Jeda }
+function petaOngkirGratis(ss) {
+  const sh = ss.getSheetByName(SHEET_PROCUREMENT), hasil = {};
+  const last = sh ? lastRowProcurement(sh) : 1;
+  if (last > 1) sh.getRange(2, 6, last - 1, 7).getValues().forEach(r => {
+    const id = String(r[6]);
+    if (id.indexOf(PREFIX_ONGKIR_GRATIS) === 0) hasil[id.slice(PREFIX_ONGKIR_GRATIS.length)] = Number(r[0]) || 0;
+  });
+  return hasil;
+}
+
 function setupLogSheet(ss) {
   let sheet = ss.getSheetByName(SHEET_LOG);
 
@@ -3943,16 +3988,22 @@ function handleListTransaksiOwner(ss) {
             ? Utilities.formatDate(row[1], Session.getScriptTimeZone(), "yyyy-MM-dd") : row[1],
           tanggalKirim: tglKirimDariRow(row),
           penjual: row[2], customer: row[3], subtotal: 0, discount: 0,
-          keterangan: row[12] || "", jumlahItem: 0
+          keterangan: row[12] || "", jumlahItem: 0, items: [], ongkir: 0
         };
       }
       byTransaksi[idTransaksi].subtotal += row[8] || 0;
       byTransaksi[idTransaksi].discount += row[11] || 0; // diskon per-baris (sudah proporsional), dijumlahkan
-      if (row[4] !== ONGKIR_MENU_LABEL) byTransaksi[idTransaksi].jumlahItem += row[7] || 0;
+      if (row[4] === ONGKIR_MENU_LABEL) byTransaksi[idTransaksi].ongkir += Number(row[8]) || 0;
+      else {
+        byTransaksi[idTransaksi].jumlahItem += row[7] || 0;
+        byTransaksi[idTransaksi].items.push({ menu: row[4], qty: Number(row[7]) || 0 });
+      }
     });
   }
+  const ongkirGratis = petaOngkirGratis(ss);
   let list = Object.values(byTransaksi).map(t => {
     t.total = Math.max(0, t.subtotal - t.discount);
+    t.ongkirGratis = t.status === STATUS_GRATIS ? (ongkirGratis[t.idTransaksi] || 0) : 0;
     return t;
   }).sort((a, b) => new Date(b.waktu) - new Date(a.waktu));
   if (list.length > 300) list = list.slice(0, 300); // batasi biar tidak berat
@@ -4049,9 +4100,12 @@ function doPost(e) {
         const subtotal = rows.reduce((sum, r) => sum + r[8], 0);
         const totalDiskon = rows.reduce((sum, r) => sum + (r[11] || 0), 0);
         const grandTotal = Math.max(0, subtotal - totalDiskon);
+        // Ongkir transaksi gratis = pengeluaran Jeda (Procurement), bukan uang masuk
+        const ongkirGratis = gratis && Number(data.ongkirGratis) > 0
+          ? sinkronOngkirGratis(ss, { transaksiId, tanggal: tg.tanggal, customer: data.customer, alasan: data.alasanGratis, nominal: data.ongkirGratis }) : 0;
         rebuildLogGabungan(ss);
         invalidateRingkasanCache();
-        return jsonOkData({ transaksiId, subtotal, discount: totalDiskon, ongkir, grandTotal });
+        return jsonOkData({ transaksiId, subtotal, discount: totalDiskon, ongkir, ongkirGratis, grandTotal });
       } finally {
         lock.releaseLock();
       }
@@ -4115,9 +4169,15 @@ function doPost(e) {
         const subtotal = rows.reduce((sum, r) => sum + r[8], 0);
         const totalDiskon = rows.reduce((sum, r) => sum + (r[11] || 0), 0);
         const grandTotal = Math.max(0, subtotal - totalDiskon);
+        // Ongkir transaksi gratis = pengeluaran Jeda (Procurement), bukan uang masuk.
+        // App lama tidak mengirim ongkirGratis -> ongkir yg sudah tercatat dibiarkan.
+        let ongkirGratis = 0;
+        if (!gratis) sinkronOngkirGratis(ss, { transaksiId, nominal: 0 });
+        else if (data.ongkirGratis !== undefined) ongkirGratis = sinkronOngkirGratis(ss, { transaksiId, tanggal: tg.tanggal, customer: data.customer, alasan: data.alasanGratis, nominal: data.ongkirGratis });
+        else ongkirGratis = petaOngkirGratis(ss)[transaksiId] || 0;
         rebuildLogGabungan(ss);
         invalidateRingkasanCache();
-        return jsonOkData({ transaksiId, subtotal, discount: totalDiskon, ongkir, grandTotal });
+        return jsonOkData({ transaksiId, subtotal, discount: totalDiskon, ongkir, ongkirGratis, grandTotal });
       } finally {
         lock.releaseLock();
       }
@@ -4148,8 +4208,16 @@ function doPost(e) {
         }
         const now = new Date();
         const salinan = idx.map(i => { const r = values[i].slice(); while (r.length < lebar) r.push(""); return r.concat([now]); });
+        // Ongkir gratisnya ikut dihapus dari Procurement (salinannya ikut disimpan)
+        const ongkirGratis = petaOngkirGratis(ss)[transaksiId] || 0;
+        if (ongkirGratis > 0) {
+          const s = salinan[0].slice();
+          s[4] = ONGKIR_MENU_LABEL; s[5] = "Lainnya"; s[6] = ongkirGratis; s[7] = 1; s[8] = ongkirGratis; s[11] = ongkirGratis;
+          salinan.push(s);
+        }
         bak.getRange(findLastDataRow(bak, 1) + 1, 1, salinan.length, lebar + 1).setValues(salinan);
         idx.sort((a, b) => b - a).forEach(i => sheet.deleteRow(i + 2));
+        if (ongkirGratis > 0) sinkronOngkirGratis(ss, { transaksiId, nominal: 0 });
         rebuildLogGabungan(ss);
         invalidateRingkasanCache();
         return jsonOkData({ transaksiId, barisDihapus: idx.length });
@@ -4191,6 +4259,7 @@ function doPost(e) {
       info.keterangan = ketGratisBersih(info.keterangan);
       info.discount = totalDiskon;
       info.ongkir = ongkir;
+      info.ongkirGratis = info.statusBayar === STATUS_GRATIS ? (petaOngkirGratis(ss)[data.transaksiId] || 0) : 0;
       return jsonOkData(Object.assign({ transaksiId: data.transaksiId, items }, info));
     }
 
